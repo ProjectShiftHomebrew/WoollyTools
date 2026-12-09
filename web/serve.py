@@ -9,10 +9,9 @@ class NoCacheHandler(SimpleHTTPRequestHandler):
         "/studio-portal/portal.css",
         "/studio-portal/portal.js",
         "/downloads/WoollyTools-Studio.html",
+        "/update-checker/index.html",
         "/switch-toolbox/index.html",
-        "/merino/index.html",
-        "/miyamoto/index.html",
-        "/spotlight/index.html",
+        "/coming-soon.html",
     }
 
     def _allow_portal_path(self):
@@ -20,19 +19,25 @@ class NoCacheHandler(SimpleHTTPRequestHandler):
         if path in ("/", "/index.html"):
             self.path = "/studio-portal/index.html" + (separator + query if separator else "")
             return True
+        if path in ("/update-checker", "/update-checker/"):
+            self.path = "/update-checker/index.html" + (separator + query if separator else "")
+            return True
         if path in ("/switch-toolbox", "/switch-toolbox/"):
             self.path = "/switch-toolbox/index.html" + (separator + query if separator else "")
             return True
-        if path in ("/merino", "/merino/"):
-            self.path = "/merino/index.html" + (separator + query if separator else "")
-            return True
-        if path in ("/miyamoto", "/miyamoto/"):
-            self.path = "/miyamoto/index.html" + (separator + query if separator else "")
-            return True
-        if path in ("/spotlight", "/spotlight/"):
-            self.path = "/spotlight/index.html" + (separator + query if separator else "")
+        if path in (
+            "/merino", "/merino/", "/merino/index.html",
+            "/miyamoto", "/miyamoto/", "/miyamoto/index.html",
+            "/spotlight", "/spotlight/", "/spotlight/index.html",
+        ):
+            self.path = "/coming-soon.html" + (separator + query if separator else "")
             return True
         return path in self.portal_assets
+
+    def guess_type(self, path):
+        if path.endswith("/update-checker/index.html"):
+            return "application/json"
+        return super().guess_type(path)
 
     def do_GET(self):
         if self.path.partition("?")[0] == "/favicon.ico":
@@ -57,6 +62,9 @@ class NoCacheHandler(SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
         self.send_header("Pragma", "no-cache")
+        path = self.path.partition("?")[0]
+        if path in ("/update-checker/index.html", "/downloads/WoollyTools-Studio.html"):
+            self.send_header("Access-Control-Allow-Origin", "*")
         super().end_headers()
 
 

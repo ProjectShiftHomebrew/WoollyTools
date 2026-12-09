@@ -14,4 +14,4 @@ Serve this directory as static files. Open `index.html` directly for a local pre
 
 ## Scope
 
-The standalone download includes WoollyTools, supported Switch WebBox formats, Merino's GFA/MAPBIN/BSON workflows, Miyamoto's NSMBU/NSLU SZS object-placement tool, and Spotlight's SZS/SARC BYML scene editor. These are browser ports with defined coverage, not complete desktop replacements; consult each tool's interface for limitations.
+Version 1.0.0 exposes Switch WebBox. WoollyTools, Merino, Miyamoto, and Spotlight remain in the source project but display Coming Soon in the release.

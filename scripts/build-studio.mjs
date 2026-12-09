@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { viteSingleFile } from "vite-plugin-singlefile";
+import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
@@ -67,7 +68,7 @@ const offlineBootstrap = `
     return nativeXhrOpen.call(this, method, url, ...rest);
   };
   const footer = document.querySelector(".footnote");
-  if (footer) footer.innerHTML = '<div><span class="dot"></span><b>Offline processing</b><p>Available local tools run on this device. No archive or texture is uploaded.</p></div><div><span class="dot"></span><b>Included runtime</b><p>WASM, ZIP support, and the GTX Python runtime are bundled in this file.</p></div><div><span class="dot"></span><b>Editor scope</b><p>This file includes format-focused Switch WebBox, Merino, Miyamoto, and Spotlight browser tools. They do not reproduce every desktop feature.</p></div>';
+  if (footer) footer.innerHTML = '<div><span class="dot"></span><b>Offline processing</b><p>Available local tools run on this device. No archive or texture is uploaded.</p></div><div><span class="dot"></span><b>Included runtime</b><p>WASM, ZIP support, and the GTX Python runtime are bundled in this file.</p></div><div><span class="dot"></span><b>Editor scope</b><p>Version 1.0.0 includes Switch WebBox. Other editors are Coming Soon.</p></div>';
   const style = document.createElement("style");
   style.textContent = [
     '.offline-studio-notice{margin:16px auto;padding:12px 16px;max-width:1160px;border:1px solid #83a99e;border-radius:12px;background:#edf7f2;color:#193f38;font:600 14px/1.5 system-ui,sans-serif}',
@@ -93,6 +94,8 @@ const offlineBootstrap = `
     '.studio-launcher__status{display:block;margin-top:auto;padding:12px 0 2px;color:#737b91;font-size:11px;font-weight:750;letter-spacing:.04em}',
     '.studio-launcher__card--pending .studio-launcher__icon{border-color:#b9a5ff44;background:#b9a5ff0c;color:#b9a5ff}',
     '.studio-launcher__card--pending .studio-launcher__tag{color:#b9a5ff}',
+    '.studio-launcher__card--pending .studio-launcher__open{background:#303548;color:#a3a9bb;cursor:not-allowed;opacity:1}',
+    '.studio-launcher__card--pending .studio-launcher__open:hover{transform:none;background:#303548}',
     '#studioLaunchStatus{min-height:18px;margin:8px 0 0;font-size:11px}',
     '.studio-launcher__footer{margin-top:30px;color:#737b91;font-size:11px;letter-spacing:.12em;text-transform:uppercase}',
     '@keyframes studio-card-in{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}',
@@ -326,6 +329,20 @@ try {
   html = html.replace("</body>", `${embeddedSpotlight}</body>`);
   await writeFile(outputFile, html);
   console.info(`Embedded Spotlight offline page (${(Buffer.byteLength(embeddedSpotlight) / 1024).toFixed(0)} KiB compressed and encoded).`);
+
+  const finalBytes = await readFile(outputFile);
+  const updateManifest = {
+    version: "1.0.0",
+    url: "../downloads/WoollyTools-Studio.html",
+    sha256: createHash("sha256").update(finalBytes).digest("hex"),
+  };
+  const updateManifestDir = path.join(webDir, "update-checker");
+  await mkdir(updateManifestDir, { recursive: true });
+  await writeFile(
+    path.join(updateManifestDir, "index.html"),
+    `${JSON.stringify(updateManifest, null, 2)}\n`,
+  );
+  console.info(`Built update manifest for WoollyTools Studio ${updateManifest.version}.`);
 } finally {
   await Promise.all([
     rm(tempInput, { force: true }),

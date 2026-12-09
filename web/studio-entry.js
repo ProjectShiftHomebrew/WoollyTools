@@ -1,5 +1,5 @@
 import { convertGtxToPngs } from "./gtx.js";
-import { checkForStudioUpdate, UPDATE_MANIFEST_URL } from "./studio-update-checker.js";
+import { checkForStudioUpdate, UPDATE_MANIFEST_URLS } from "./studio-update-checker.js";
 import { createEmbeddedEditorViewCache } from "./studio-embedded-views.js";
 
 import "./gtx-runtime-offline.js";
@@ -14,22 +14,22 @@ launcher.innerHTML = `
     <div class="studio-launcher__top"><span>WoollyTools Studio</span><span>Offline edition · local processing</span></div>
     <p class="studio-launcher__eyebrow">A small workshop for a woolly world</p>
     <h1>Choose an editor.</h1>
-    <p class="studio-launcher__intro">Open WoollyTools and its local browser editors. Switch WebBox, Merino, Miyamoto, and Spotlight include format-focused offline tools, not full desktop replacements.</p>
+    <p class="studio-launcher__intro">Switch WebBox is available in version 1.0.0. The other editors are marked Coming Soon.</p>
     <div class="studio-launcher__grid">
-      <section class="studio-launcher__card" aria-labelledby="woollyToolsCardTitle">
+      <section class="studio-launcher__card studio-launcher__card--pending" aria-labelledby="woollyToolsCardTitle">
         <div class="studio-launcher__icon" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M8 10h32v28H8zM15 17h7v7h-7zm11 0h7v7h-7zm-11 11h7v7h-7zm11 0h7v7h-7z"/></svg></div>
-        <span class="studio-launcher__tag">Available · offline</span>
+        <span class="studio-launcher__tag">Coming Soon · v1.0.0</span>
         <h2 id="woollyToolsCardTitle">WoollyTools</h2>
         <p>YWW and Wii U file tools, including supported GFA, BFRES, GTX, MAPBIN, and BSON workflows.</p>
-        <button class="studio-launcher__open" id="openWoollyTools" type="button">Open WoollyTools <span aria-hidden="true">→</span></button>
+        <button class="studio-launcher__open" id="openWoollyTools" type="button" disabled aria-disabled="true">Coming Soon · v1.0.0</button>
         <p id="studioLaunchStatus" role="status" aria-live="polite"></p>
       </section>
-      <section class="studio-launcher__card" aria-labelledby="spotlightTitle">
+      <section class="studio-launcher__card studio-launcher__card--pending" aria-labelledby="spotlightTitle">
         <div class="studio-launcher__icon" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M24 5 43 24 24 43 5 24 24 5Zm0 9-10 10 10 10 10-10-10-10Zm0 5 5 5-5 5-5-5 5-5Z"/></svg></div>
-        <span class="studio-launcher__tag">Browser port · offline</span>
+        <span class="studio-launcher__tag">Coming Soon · v1.0.0</span>
         <h2 id="spotlightTitle">Spotlight</h2>
         <p>Inspect Super Mario 3D World SZS/SARC stages, edit supported BYML scene positions and structured data, and rebuild local copies.</p>
-        <button class="studio-launcher__open" id="openSpotlight" type="button">Open Spotlight <span aria-hidden="true">→</span></button>
+        <button class="studio-launcher__open" id="openSpotlight" type="button" disabled aria-disabled="true">Coming Soon · v1.0.0</button>
         <p id="spotlightLaunchStatus" role="status" aria-live="polite"></p>
       </section>
       <section class="studio-launcher__card" aria-labelledby="toolboxTitle">
@@ -40,24 +40,24 @@ launcher.innerHTML = `
         <button class="studio-launcher__open" id="openSwitchToolbox" type="button">Open Switch WebBox <span aria-hidden="true">→</span></button>
         <p id="switchLaunchStatus" role="status" aria-live="polite"></p>
       </section>
-      <section class="studio-launcher__card" aria-labelledby="merinoTitle">
+      <section class="studio-launcher__card studio-launcher__card--pending" aria-labelledby="merinoTitle">
         <div class="studio-launcher__icon" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M8 27c0-10 8-18 18-18 8 0 14 5 14 12 0 6-5 10-11 10h-5c-4 0-6 2-6 5 0 2-2 4-4 4-4 0-6-6-6-13Zm9-7a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm11-2a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7 7a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/></svg></div>
-        <span class="studio-launcher__tag">Browser port · offline</span>
+        <span class="studio-launcher__tag">Coming Soon · v1.0.0</span>
         <h2 id="merinoTitle">Merino</h2>
         <p>Browse YWW GFA archives, edit MAPBIN level placements, and rebuild Good-Feel BSON files locally.</p>
-        <button class="studio-launcher__open" id="openMerino" type="button">Open Merino <span aria-hidden="true">→</span></button>
+        <button class="studio-launcher__open" id="openMerino" type="button" disabled aria-disabled="true">Coming Soon · v1.0.0</button>
         <p id="merinoLaunchStatus" role="status" aria-live="polite"></p>
       </section>
-      <section class="studio-launcher__card" aria-labelledby="miyamotoTitle">
+      <section class="studio-launcher__card studio-launcher__card--pending" aria-labelledby="miyamotoTitle">
         <div class="studio-launcher__icon" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M7 8h14v14H7V8Zm20 0h14v14H27V8ZM7 28h14v13H7V28Zm20 0h14v13H27V28ZM12 13v4h4v-4h-4Zm20 0v4h4v-4h-4ZM12 32v5h4v-5h-4Zm20 0v5h4v-5h-4Z"/></svg></div>
-        <span class="studio-launcher__tag">Browser port · offline</span>
+        <span class="studio-launcher__tag">Coming Soon · v1.0.0</span>
         <h2 id="miyamotoTitle">Miyamoto</h2>
         <p>Edit NSMBU/NSLU course objects, sprites, and path nodes inside SZS levels. Desktop tileset rendering and full desktop feature parity are not included.</p>
-        <button class="studio-launcher__open" id="openMiyamoto" type="button">Open Miyamoto <span aria-hidden="true">→</span></button>
+        <button class="studio-launcher__open" id="openMiyamoto" type="button" disabled aria-disabled="true">Coming Soon · v1.0.0</button>
         <p id="miyamotoLaunchStatus" role="status" aria-live="polite"></p>
       </section>
     </div>
-    <p class="studio-launcher__footer">Switch WebBox, Merino, Miyamoto, and Spotlight include format-focused browser tools; they are not full desktop replacements. No game data or server storage is included.</p>
+    <p class="studio-launcher__footer">Version 1.0.0 includes Switch WebBox. WoollyTools, Merino, Miyamoto, and Spotlight are Coming Soon. No game data or server storage is included.</p>
   </div>`;
 if (shell) document.body.insertBefore(launcher, shell);
 
@@ -331,7 +331,7 @@ document.getElementById("backFromSwitchToolbox")?.addEventListener("click", () =
   launcher.scrollIntoView({ behavior: "smooth", block: "start" });
 });
 
-if (UPDATE_MANIFEST_URL.trim()) {
+if (UPDATE_MANIFEST_URLS.length) {
   if (notice) {
     const button = document.createElement("button");
     button.type = "button";

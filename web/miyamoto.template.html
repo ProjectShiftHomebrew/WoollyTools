@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Miyamoto Browser · WoollyTools Studio</title>
+</head>
+<body>
+  <main class="miyamoto-app">
+    <header class="miyamoto-topbar">
+      <a href="/" id="miyamotoBack">← WoollyTools Studio</a>
+      <div><strong>MIYAMOTO</strong><span>NSMBU / NSLU · BROWSER PORT</span></div>
+    </header>
+    <section class="miyamoto-heading">
+      <p class="eyebrow">LOCAL COURSE EDITOR</p>
+      <h1>Miyamoto <em>Browser.</em></h1>
+      <p>Open a Wii U level SZS, inspect and edit course objects or sprites, and save a rebuilt copy. All processing stays in this browser.</p>
+    </section>
+    <section class="miyamoto-workbench">
+      <aside class="miyamoto-sidebar">
+        <label class="miyamoto-file-button" for="miyamotoFile">Open level SZS</label>
+        <input id="miyamotoFile" type="file" accept=".szs,.sarc,.arc,application/octet-stream">
+        <button id="miyamotoSave" type="button" disabled>Save rebuilt SZS</button>
+        <label class="control-label" for="miyamotoArea">Area</label>
+        <select id="miyamotoArea" disabled></select>
+        <button id="miyamotoDuplicateArea" type="button" disabled>Duplicate current area</button>
+        <label class="control-label miyamoto-layer-only" for="miyamotoLayer">Object layer</label>
+        <select id="miyamotoLayer" class="miyamoto-layer-only" disabled>
+          <option value="0">Layer 0</option><option value="1">Layer 1</option><option value="2">Layer 2</option>
+        </select>
+        <label class="control-label" for="miyamotoMode">Edit data</label>
+        <select id="miyamotoMode" disabled>
+          <option value="objects">Course objects</option>
+          <option value="sprites">Sprites</option>
+          <option value="paths">Path nodes</option>
+        </select>
+        <div class="miyamoto-button-row" aria-label="Edit history">
+          <button id="miyamotoUndo" type="button" disabled title="Undo (Ctrl+Z)">Undo</button>
+          <button id="miyamotoRedo" type="button" disabled title="Redo (Ctrl+Y)">Redo</button>
+        </div>
+        <label class="control-label miyamoto-sprite-only" for="miyamotoSpriteSearch" hidden>Sprite catalog · 724 definitions</label>
+        <label class="control-label miyamoto-sprite-only" for="miyamotoSpriteCategory" hidden>Filter sprite category</label>
+        <select id="miyamotoSpriteCategory" class="miyamoto-sprite-only" disabled hidden>
+          <option value="">All sprite categories</option>
+        </select>
+        <input id="miyamotoSpriteSearch" class="miyamoto-sprite-only" type="search" list="miyamotoSpriteList" placeholder="Search sprite name or ID…" autocomplete="off" disabled hidden>
+        <datalist id="miyamotoSpriteList"></datalist>
+        <p id="miyamotoSpriteInfo" class="miyamoto-sprite-only" hidden>Select a sprite to view its source description.</p>
+        <label class="control-label miyamoto-sprite-only" for="miyamotoSpriteArtworkFolder" hidden>
+          Load sprite artwork folder
+          <input id="miyamotoSpriteArtworkFolder" type="file" webkitdirectory directory multiple accept="image/png">
+        </label>
+        <small id="miyamotoSpriteArtworkInfo" class="miyamoto-sprite-only" hidden>Choose the miyamotodata/sprites folder from an extracted Miyamoto distribution. Images stay in this browser.</small>
+        <section id="miyamotoSpriteParameterPanel" class="miyamoto-sprite-parameters miyamoto-sprite-only" hidden aria-label="Sprite parameter editor">
+          <strong>Sprite settings</strong>
+          <div id="miyamotoSpriteParameterFields"></div>
+          <small id="miyamotoSpriteParameterInfo"></small>
+        </section>
+        <div class="miyamoto-button-row">
+          <button id="miyamotoAdd" type="button" disabled>Add object</button>
+          <button id="miyamotoDelete" type="button" disabled>Delete</button>
+        </div>
+        <div class="miyamoto-copy-controls">
+          <label>Copies<input id="miyamotoCopyCount" type="number" min="1" max="500" step="1" value="1" disabled></label>
+          <label>Stored ΔX<input id="miyamotoCopyX" type="number" step="1" value="1" disabled></label>
+          <label>Stored ΔY<input id="miyamotoCopyY" type="number" step="1" value="0" disabled></label>
+        </div>
+        <button id="miyamotoDuplicatePlacement" type="button" disabled>Duplicate selected</button>
+        <label class="control-label miyamoto-sprite-only" for="miyamotoSpriteLayerTarget" hidden>Move selected sprites to layer</label>
+        <select id="miyamotoSpriteLayerTarget" class="miyamoto-sprite-only" disabled hidden>
+          <option value="0">Layer 0</option><option value="1">Layer 1</option><option value="2">Layer 2</option>
+        </select>
+        <button id="miyamotoApplySpriteLayer" class="miyamoto-sprite-only" type="button" disabled hidden>Move selected sprites</button>
+        <label class="control-label miyamoto-object-only" for="miyamotoObjectLayerTarget">Move selected objects to layer</label>
+        <select id="miyamotoObjectLayerTarget" class="miyamoto-object-only" disabled>
+          <option value="0">Layer 0</option><option value="1">Layer 1</option><option value="2">Layer 2</option>
+        </select>
+        <button id="miyamotoApplyObjectLayer" class="miyamoto-object-only" type="button" disabled>Move selected objects</button>
+        <div class="miyamoto-object-group-only miyamoto-copy-controls" hidden>
+          <label>Group width<input id="miyamotoGroupWidth" type="number" min="0" max="65535" step="1" placeholder="Mixed"></label>
+          <label>Group height<input id="miyamotoGroupHeight" type="number" min="0" max="65535" step="1" placeholder="Mixed"></label>
+        </div>
+        <button id="miyamotoApplyObjectSize" class="miyamoto-object-group-only" type="button" disabled hidden>Set selected sizes</button>
+        <label class="control-label" for="miyamotoZoom">Canvas zoom</label>
+        <input id="miyamotoZoom" type="range" min="0.3" max="2.5" value="1" step="0.1" disabled>
+        <label class="miyamoto-snap-toggle"><input id="miyamotoSnap" type="checkbox" checked disabled> Snap sprites and paths to tile grid</label>
+        <small class="miyamoto-key-hint">Click a placement; Shift/Ctrl-click to toggle it. Shift/Ctrl-drag empty canvas to marquee-select. Ctrl+A selects visible placements; Esc clears selection. Drag or use arrows to move; Delete removes the selection.</small>
+        <button id="miyamotoFit" type="button" disabled>Reset view</button>
+        <p id="miyamotoStatus" class="miyamoto-status" role="status">Choose an NSMBU/NSLU level SZS file.</p>
+        <p id="miyamotoSelection" class="miyamoto-selection">No object selected.</p>
+      </aside>
+      <section class="miyamoto-main">
+        <div class="miyamoto-canvas-wrap">
+          <canvas id="miyamotoCanvas" aria-label="NSMBU object, sprite, and path editor"></canvas>
+          <div id="miyamotoEmpty" class="miyamoto-empty">Open a level SZS to view its course data.</div>
+        </div>
+        <section class="miyamoto-inspector">
+          <h2>Selected object</h2>
+          <p id="miyamotoPathInfo" class="miyamoto-path-only" hidden></p>
+          <div class="miyamoto-fields">
+            <label class="miyamoto-object-only">Tileset<select id="miyamotoTileset" disabled><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></label>
+            <label class="miyamoto-type-only"><span id="miyamotoTypeLabel">Object type</span><input id="miyamotoType" type="number" min="0" max="65535" disabled></label>
+            <label>X<input id="miyamotoX" type="number" min="-32768" max="32767" disabled></label>
+            <label>Y<input id="miyamotoY" type="number" min="-32768" max="32767" disabled></label>
+            <label class="miyamoto-object-only">Width<input id="miyamotoWidth" type="number" min="0" max="65535" disabled></label>
+            <label class="miyamoto-object-only">Height<input id="miyamotoHeight" type="number" min="0" max="65535" disabled></label>
+            <label class="miyamoto-object-only">Data<input id="miyamotoData" type="number" min="0" max="255" disabled></label>
+            <label class="miyamoto-sprite-only" hidden>Initial state<input id="miyamotoInitialState" type="number" min="0" max="255" disabled></label>
+            <button id="miyamotoApplySpriteInitialState" class="miyamoto-sprite-only" type="button" disabled hidden>Set selected initial states</button>
+            <label class="miyamoto-sprite-only" hidden>Zone ID<input id="miyamotoSpriteZoneId" type="number" min="0" max="255" disabled></label>
+            <button id="miyamotoApplySpriteZoneId" class="miyamoto-sprite-only" type="button" disabled hidden>Set selected zone IDs</button>
+            <label class="miyamoto-path-only" hidden>Speed<input id="miyamotoSpeed" type="number" step="any" disabled></label>
+            <label class="miyamoto-path-only" hidden>Acceleration<input id="miyamotoAcceleration" type="number" step="any" disabled></label>
+            <label class="miyamoto-path-only" hidden>Delay<input id="miyamotoDelay" type="number" min="-32768" max="32767" disabled></label>
+            <label class="miyamoto-path-only miyamoto-path-loop-label" hidden><span>Loop path</span><input id="miyamotoPathLoops" type="checkbox" disabled></label>
+          </div>
+          <section id="miyamotoZoneEditor" class="miyamoto-zone-editor" hidden aria-label="Zone editor">
+            <h3>Zone bounds</h3>
+            <label>Zone<select id="miyamotoZoneSelect" disabled></select></label>
+            <div class="miyamoto-fields">
+              <label>X<input id="miyamotoZoneX" type="number" min="0" max="65535" step="1" disabled></label>
+              <label>Y<input id="miyamotoZoneY" type="number" min="0" max="65535" step="1" disabled></label>
+              <label>Width<input id="miyamotoZoneWidth" type="number" min="1" max="65535" step="1" disabled></label>
+              <label>Height<input id="miyamotoZoneHeight" type="number" min="1" max="65535" step="1" disabled></label>
+              <label>Camera mode<select id="miyamotoZoneCameraMode" disabled>
+                <option value="0">0 · Normal</option>
+                <option value="1">1 · Y tracking</option>
+                <option value="2">2 · Y expanding</option>
+                <option value="3">3 · Static zoom</option>
+                <option value="4">4 · Static zoom, Y tracking</option>
+                <option value="5">5 · Event-controlled (unsupported)</option>
+                <option value="6">6 · X tracking</option>
+                <option value="7">7 · X expanding</option>
+              </select></label>
+              <label>Screen heights<select id="miyamotoZoneCameraZoom" disabled></select></label>
+              <label>Camera direction mode<input id="miyamotoZoneCameraTrack" type="number" min="0" max="8" step="1" disabled></label>
+              <label>Background music<select id="miyamotoZoneMusicSelect" disabled></select></label>
+              <label>Music ID<input id="miyamotoZoneMusic" type="number" min="0" max="255" step="1" disabled></label>
+              <label>Sound modulation<select id="miyamotoZoneSfxMode" disabled></select></label>
+              <label class="miyamoto-zone-bound-toggle"><input id="miyamotoZoneBoss" type="checkbox" disabled> Boss music flag</label>
+              <label>Zone type<input id="miyamotoZoneType" type="number" min="0" max="255" step="1" disabled></label>
+            </div>
+            <div class="miyamoto-zone-visibility">
+              <label><input id="miyamotoZoneSpotlight" type="checkbox" disabled> Spotlight visibility</label>
+              <label><input id="miyamotoZoneFullDark" type="checkbox" disabled> Full-dark visibility</label>
+            </div>
+            <button id="miyamotoApplyZone" type="button" disabled>Apply zone settings</button>
+            <div class="miyamoto-zone-bounds">
+              <h4>Linked camera-bound record</h4>
+              <small id="miyamotoBoundSummary">No linked camera-bound record for this zone.</small>
+              <div class="miyamoto-fields">
+                <label>Upper bound (blocks)<input id="miyamotoBoundUpper" type="number" min="-32688" max="32847" step="1" disabled></label>
+                <label>Lower bound (blocks)<input id="miyamotoBoundLower" type="number" min="-32695" max="32840" step="1" disabled></label>
+                <label>Upper bound 2 (blocks)<input id="miyamotoBoundUpper2" type="number" min="-32680" max="32855" step="1" disabled></label>
+                <label>Lower bound 2 (blocks)<input id="miyamotoBoundLower2" type="number" min="-32679" max="32856" step="1" disabled></label>
+                <label>Multiplayer screen-height adjust<input id="miyamotoBoundZoomAdjust" type="number" min="0" max="65535" step="1" disabled></label>
+                <label>Multiplayer upper adjust<input id="miyamotoBoundUpperAdjust" type="number" min="-32768" max="32767" step="1" disabled></label>
+                <label>Multiplayer lower adjust<input id="miyamotoBoundLowerAdjust" type="number" min="-32767" max="32768" step="1" disabled></label>
+              </div>
+              <label class="miyamoto-zone-bound-toggle"><input id="miyamotoBoundUpwardScrolling" type="checkbox" disabled> Enable upward scrolling</label>
+              <button id="miyamotoApplyBounds" type="button" disabled>Apply camera bounds</button>
+            </div>
+            <small>Camera mode, screen heights, direction, visibility, music, sound mode, type, and the linked camera-bound record are editable. Other bounds, linked backgrounds, and unknown bytes are preserved. Mode 5 is documented as unusable; screen-height entries marked * or ** have known multiplayer risks.</small>
+          </section>
+          <section id="miyamotoEntranceEditor" class="miyamoto-extra-editor" hidden aria-label="Entrance editor">
+            <h3>Entrances</h3>
+            <label>Entrance<select id="miyamotoEntranceSelect" disabled></select></label>
+            <div class="miyamoto-button-row">
+              <button id="miyamotoAddEntrance" type="button" disabled>Add entrance</button>
+              <button id="miyamotoDeleteEntrance" type="button" disabled>Delete selected</button>
+            </div>
+            <div class="miyamoto-fields">
+              <label>X<input id="miyamotoEntranceX" type="number" min="0" max="65535" step="1" disabled></label>
+              <label>Y<input id="miyamotoEntranceY" type="number" min="0" max="65535" step="1" disabled></label>
+              <label>Destination area<input id="miyamotoEntranceDestArea" type="number" min="0" max="255" step="1" disabled></label>
+              <label>Destination entrance<input id="miyamotoEntranceDestId" type="number" min="0" max="255" step="1" disabled></label>
+              <label>Type<input id="miyamotoEntranceType" type="number" min="0" max="255" step="1" disabled></label>
+              <label>Players<input id="miyamotoEntrancePlayers" type="number" min="0" max="255" step="1" disabled></label>
+              <label>Camera X<input id="miyamotoEntranceCameraX" type="number" min="-32768" max="32767" step="1" disabled></label>
+              <label>Camera Y<input id="miyamotoEntranceCameraY" type="number" min="-32768" max="32767" step="1" disabled></label>
+              <label>Player distance<input id="miyamotoEntranceDistance" type="number" min="0" max="255" step="1" disabled></label>
+              <label>Settings<input id="miyamotoEntranceSettings" type="number" min="0" max="65535" step="1" disabled></label>
+              <label>Other ID<input id="miyamotoEntranceOtherId" type="number" min="0" max="255" step="1" disabled></label>
+              <label>Coin order<input id="miyamotoEntranceCoinOrder" type="number" min="0" max="255" step="1" disabled></label>
+              <label>Path ID<input id="miyamotoEntrancePathId" type="number" min="0" max="255" step="1" disabled></label>
+              <label>Path node<input id="miyamotoEntrancePathNode" type="number" min="0" max="255" step="1" disabled></label>
+              <label>Transition<input id="miyamotoEntranceTransition" type="number" min="0" max="255" step="1" disabled></label>
+            </div>
+            <button id="miyamotoApplyEntrance" type="button" disabled>Apply entrance changes</button>
+            <small id="miyamotoEntranceInfo">Entrance position markers are shown on the canvas. Other record data is preserved.</small>
+          </section>
+          <section id="miyamotoEventEditor" class="miyamoto-extra-editor" hidden aria-label="Course event flags">
+            <h3>Course event flags</h3>
+            <div id="miyamotoEventFlags" class="miyamoto-event-flags"></div>
+            <small id="miyamotoEventInfo">The two source option words are exposed as 64 numbered flags; timer and other options stay untouched.</small>
+          </section>
+          <section id="miyamotoRawCourseBlockTools" class="miyamoto-raw-block-tools" hidden>
+            <h3>Advanced course block data</h3>
+            <label for="miyamotoCourseBlock">Course block</label>
+            <select id="miyamotoCourseBlock"></select>
+            <textarea id="miyamotoCourseBlockHex" rows="6" spellcheck="false" disabled></textarea>
+            <button id="miyamotoApplyCourseBlock" type="button" disabled>Apply same-size bytes</button>
+            <small id="miyamotoCourseBlockInfo">Structured sprite and path blocks are protected. Other blocks are limited to same-size edits.</small>
+          </section>
+        </section>
+      </section>
+    </section>
+    <footer class="miyamoto-footnote">
+      <p><strong>Scope:</strong> this independent browser port edits NSMBU/NSLU course objects, sprites, paths, zone bounds, entrance fields, 64 course event flags, safely decoded sprite settings, and bounded same-size raw edits to unsupported course blocks in SZS files. Sprite artwork previews are available for mapped sprite types when you load the local artwork folder; built-in art and desktop tileset rendering are not included. The original file is never overwritten.</p>
+      <p>Format and editor credit: Miyamoto! by AboodXD, Gota7, and contributors; sprite names, descriptions, setting definitions, and image filename mappings are adapted from its GPL-3.0 source. Sprite PNGs are loaded locally from a folder you choose.</p>
+    </footer>
+  </main>
+  <script type="module" src="./miyamoto-entry.js"></script>
+</body>
+</html>

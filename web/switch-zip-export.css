@@ -1,0 +1,14 @@
+.switch-file-actions #switchZipContentsFilter {
+  width: 170px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid #41485b;
+  border-radius: 8px;
+  background: #171a25;
+  color: var(--text);
+  font: 11px system-ui, sans-serif;
+}
+
+.switch-file-actions #switchZipContentsFilter:disabled {
+  opacity: 0.45;
+}

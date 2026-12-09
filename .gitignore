@@ -1,0 +1,10 @@
+/target
+/web/pkg
+/web/downloads
+/web/.studio-build-input.html
+/web/.studio-build-output
+/web/merino
+/web/miyamoto
+/web/spotlight
+/dist
+.DS_Store

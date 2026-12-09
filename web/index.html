@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#171923">
+  <title>WoollyTools — GFA Workshop</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./vendor/jszip.min.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand" href="./"><span class="brand-mark">W</span><span>WoollyTools<small>GFA WORKSHOP</small></span></a>
+      <div class="header-actions">
+        <span class="build-status" id="engineStatus"><i></i> Loading Rust engine…</span>
+      </div>
+    </header>
+
+    <main id="appMain">
+      <section class="hero">
+        <div class="eyebrow">YOSHI'S WOOLLY WORLD · MODDING WORKSPACE</div>
+        <h1>Unravel your <span>GFA archives.</span></h1>
+        <p>Extract and rebuild game archives, convert supported audio assets, and inspect common Wii U formats.</p>
+      </section>
+      <nav class="tool-shortcuts" id="toolShortcuts" aria-label="Quick links">
+        <a href="#nintendoAssetTools">Open Nintendo Asset Tools ↓</a>
+      </nav>
+      <section class="section-intro" id="nintendoAssetTools">
+        <div class="eyebrow">FORMAT EXTRACTORS AND CONVERTERS</div>
+        <h2>Woolly Tools</h2>
+        <p>Tools for the formats used by Yoshi’s Woolly World and related Nintendo assets.</p>
+      </section>
+
+      <div class="notice" id="engineNotice">
+        <strong>First-time setup</strong>
+        <span>The WebAssembly tools are starting. Reload the page if they remain unavailable.</span>
+      </div>
+
+      <section class="workspace">
+        <article class="tool-card switch-toolbox-card" id="switchToolboxWorkbench">
+          <button class="switch-offline-back" id="backFromSwitchToolbox" type="button">← Back to editor shelf</button>
+          <div class="card-heading"><div class="tool-icon">▤</div><div><div class="kicker">SWITCH TOOLBOX · BROWSER PORT</div><h2>Browse a SARC / SZS archive</h2></div></div>
+          <p>Open Nintendo SARC or Yaz0/SZS archives locally, search the file list, preview images and text, and download selected files or a ZIP. This is the first browser port slice—not the full desktop app.</p>
+          <label class="dropzone compact-dropzone" for="switchArchiveInput"><span class="upload-icon">↑</span><b>Choose a SARC or SZS archive</b><small>Runs in your browser · up to 512 MiB</small><input id="switchArchiveInput" type="file" accept=".sarc,.szs,.yaz0,application/octet-stream"></label>
+          <div class="file-selected" id="switchArchiveName">No archive selected</div>
+          <div class="switch-archive-summary" id="switchArchiveSummary" aria-live="polite"></div>
+          <div class="switch-toolbox-browser">
+            <section class="switch-toolbox-file-panel" aria-label="Archive files">
+              <label class="switch-archive-search-label" for="switchArchiveSearch">Search paths</label>
+              <input class="switch-archive-search" id="switchArchiveSearch" type="search" placeholder="Filter by filename or folder…" disabled>
+              <div class="switch-archive-entries" id="switchArchiveEntries" role="listbox" aria-label="Archive entries"></div>
+            </section>
+            <section class="switch-toolbox-preview-panel" aria-label="Selected file preview">
+              <div class="switch-archive-preview" id="switchArchivePreview">Select a file to preview its contents.</div>
+            </section>
+          </div>
+          <div class="switch-toolbox-actions">
+            <button class="secondary-action" id="switchDownloadSelected" type="button" disabled>Download selected file</button>
+            <button class="primary" id="switchDownloadZip" type="button" disabled>Download archive files as ZIP <span>→</span></button>
+          </div>
+          <div class="switch-archive-status" id="switchArchiveStatus" role="status" aria-live="polite">Choose a local SARC or Yaz0/SZS archive.</div>
+        </article>
+        <article class="tool-card" id="wiiuTools">
+          <div class="card-heading"><div class="tool-icon">▤</div><div><div class="kicker">BULK GAME EXTRACTOR</div><h2>Extract everything at once</h2></div></div>
+          <p>Upload one archive, supported game file, or folder. Replit keeps the original folder paths and checks code → content → meta, extracting nested files in place. GFA and SARC/Yaz0 archives are unpacked, RPX/RPL becomes ELF and C++ output, BSON/MSBT become JSON, BFSEQ event data and MSBP project tables are exported, BFFNT sheets and metadata are extracted, GTX/BFLIM become PNG, and BFSAR/BARS/BFGRP audio libraries are expanded before supported audio becomes WAV or MP3. The result is one ZIP with the same directory structure.</p>
+          <label class="dropzone compact-dropzone" for="wiiuInput"><span class="upload-icon">↑</span><b>Choose one archive or file</b><small>Archives · Wii U game assets · unsupported files are kept and reported</small><input id="wiiuInput" type="file" accept=".zip,.7z,.rar,.tar,.tgz,.gz,.bz2,.xz,.gfa,.gfar,.bfres,.sarc,.szs,.yaz0,.ipk,.gtx,.rpx,.rpl,.bson,.msbt,.wmbt,.bffnt,.bcfnt,.brfnt,.bflim,.bclim,.bcmdl,.bcres,.btex,.bftex,.bntx,.bflan,.bflyt,.bfsha,.bnsh,.gsh,.bfsar,.bfwav,.bwav,.bfstm,.bcwav,.bcstm,.brstm,.bars,.bfgrp,.bfwar,.bcwar,.bfseq,.bcseq,.bfbnk,.bcbnk,.bfwsd,.bcwsd,.bcgrp,.rseq,.sseq,.msbp,.mapbin,.sharc,.sharcfb,application/octet-stream"></label>
+          <label class="dropzone compact-dropzone folder-dropzone" for="wiiuFolderInput"><span class="upload-icon">＋</span><b>Choose an extracted game folder</b><small>Upload its files to Replit for recursive extraction</small><input id="wiiuFolderInput" type="file" webkitdirectory multiple></label>
+          <div class="file-selected" id="wiiuSelected">No files selected</div>
+          <label class="bulk-audio-setting" for="bulkAudioFormat">Game audio output
+            <select id="bulkAudioFormat">
+              <option value="wav">WAV</option>
+              <option value="mp3">MP3</option>
+            </select>
+          </label>
+          <button class="primary" id="extractWiiuBtn" disabled>Upload and extract on Replit <span>→</span></button>
+          <div class="progress" id="wiiuProgress"><div></div></div>
+          <div class="result" id="wiiuResult" aria-live="polite"></div>
+          <a id="wiiuDownload" class="download-link" hidden>Download extracted ZIP</a>
+          <button class="secondary-action" id="wiiuSave" type="button" hidden>Save ZIP to private library</button>
+          <p class="bfres-note">Files are uploaded to Replit and processed in temporary storage, then deleted after download or 30 minutes. Upload allowance: <span id="bulkUploadLimit">16 GiB upload and 18 GiB temporary data</span>. Image/audio conversions replace their source; BFLYT and BFLAN keep their originals and gain raw-section exports; BFSAR resolves named audio assets and recursively opens nested BFWAR wave archives before converting supported streams to WAV. MAPBIN is exported as editable structured JSON while its original stays in place. Unsupported or failed files stay unchanged and are listed in the report. BNTX is not decoded here; native audio loop metadata may not survive conversion. This does not convert a game executable into a playable web game.</p>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">⇢</div><div><div class="kicker">RPX / RPL TO C++</div><h2>Convert an RPX</h2></div></div>
+          <p>Upload an RPX or RPL file. Replit decompresses it to ELF, translates supported PowerPC blocks to C++ files, and returns one ZIP. This converter is also included in “Extract everything.”</p>
+          <label class="dropzone" for="rpxInput"><span class="upload-icon">↑</span><b>Choose an RPX or RPL file</b><small>Click to select a .rpx or .rpl file</small><input id="rpxInput" type="file" accept=".rpx,.rpl,application/octet-stream"></label>
+          <div class="file-selected" id="rpxSelected">No RPX/RPL file selected</div>
+          <button class="primary" id="convertRpxBtn" disabled>Convert to ELF + C++ ZIP <span>→</span></button>
+          <div class="progress" id="rpxProgress"><div></div></div>
+          <div class="result" id="rpxResult" aria-live="polite"></div>
+          <a id="rpxDownload" class="download-link" hidden>Download converted ZIP</a>
+          <button class="secondary-action" id="rpxSave" type="button" hidden>Save ZIP to private library</button>
+          <p class="bfres-note">Generated C++ is translated source, not a playable game; unsupported blocks are reported in the ZIP.</p>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">↙</div><div><div class="kicker">ARCHIVE TO FILES</div><h2>Extract a GFA</h2></div></div>
+          <p>Choose a <code>.gfa</code> archive. WoollyTools will unpack its files and bundle them into a ZIP download.</p>
+          <label class="dropzone" for="gfaInput"><span class="upload-icon">↑</span><b>Choose a GFA archive</b><small>Click to select a .gfa file</small><input id="gfaInput" type="file" accept=".gfa,application/octet-stream"></label>
+          <div class="file-selected" id="gfaSelected">No archive selected</div>
+          <button class="primary" id="extractBtn" disabled>Extract archive <span>→</span></button>
+          <div class="progress" id="extractProgress"><div></div></div>
+          <div class="result" id="extractResult" aria-live="polite"></div>
+        </article>
+
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">↗</div><div><div class="kicker">FILES TO ARCHIVE</div><h2>Create a GFA</h2></div></div>
+          <p>Select a folder of extracted game files and rebuild it as a Good-Feel archive.</p>
+          <label class="dropzone" for="folderInput"><span class="upload-icon">＋</span><b>Choose an extracted folder</b><small>Folder structure and filenames are preserved</small><input id="folderInput" type="file" webkitdirectory multiple></label>
+          <div class="file-selected" id="folderSelected">No folder selected</div>
+          <div class="settings">
+            <label>GfArch version<select id="version"><option value="3.1" selected>3.1 — Yoshi's Woolly World</option><option value="3.0">3.0 — Kirby's Epic Yarn</option><option value="2.0">2.0 — Wario Land: Shake It!</option></select></label>
+            <label>Compression<select id="compression"><option value="bpe" selected>BPE — Yoshi's Woolly World</option><option value="lz10">LZ10 — Poochy & Yoshi's Woolly World</option><option value="none">None</option><option value="zlib">zlib</option></select></label>
+            <label class="check"><input type="checkbox" id="ywwOffset" checked><span>Use Yoshi's Woolly World GFCP offset (0x2000)</span></label>
+          </div>
+          <button class="primary" id="packBtn" disabled>Build GFA archive <span>→</span></button>
+          <div class="progress" id="packProgress"><div></div></div>
+          <div class="result" id="packResult" aria-live="polite"></div>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">▤</div><div><div class="kicker">BFRES TO FILES</div><h2>Extract a BFRES</h2></div></div>
+          <p>Extract indexed BFRES subfiles and convert FTEX textures to GTX/PNG. FMDL model payloads are exported raw; OBJ/glTF geometry conversion is not available yet.</p>
+          <label class="dropzone" for="bfresInput"><span class="upload-icon">↑</span><b>Choose a BFRES archive</b><small>Click to select an uncompressed .bfres file</small><input id="bfresInput" type="file" accept=".bfres,application/octet-stream"></label>
+          <div class="file-selected" id="bfresSelected">No archive selected</div>
+          <button class="primary" id="extractBfresBtn" disabled>Extract BFRES <span>→</span></button>
+          <div class="progress" id="bfresProgress"><div></div></div>
+          <div class="result" id="bfresResult" aria-live="polite"></div>
+          <p class="bfres-note">Model data is exported raw; full 3D mesh reconstruction is not included.</p>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">▧</div><div><div class="kicker">GTX TO PNG</div><h2>Extract a GTX</h2></div></div>
+          <p>Decode supported Wii U GTX texture formats and download the images as PNG files.</p>
+          <label class="dropzone" for="gtxInput"><span class="upload-icon">↑</span><b>Choose a GTX texture</b><small>Click to select a .gtx file</small><input id="gtxInput" type="file" accept=".gtx,application/octet-stream"></label>
+          <div class="file-selected" id="gtxSelected">No texture selected</div>
+          <button class="primary" id="extractGtxBtn" disabled>Extract PNGs <span>→</span></button>
+          <div class="progress" id="gtxProgress"><div></div></div>
+          <div class="result" id="gtxResult" aria-live="polite"></div>
+          <p class="bfres-note">Uses the supplied GTX Extractor in your browser. First use downloads the Python runtime; your texture stays on your device.</p>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">▧</div><div><div class="kicker">BFLIM TO PNG</div><h2>Extract a BFLIM texture</h2></div></div>
+          <p>Decode supported Wii U GX2 BFLIM formats to PNG in your browser. The file stays on your device and the original texture metadata is included in the ZIP.</p>
+          <label class="dropzone" for="bflimInput"><span class="upload-icon">↑</span><b>Choose a BFLIM texture</b><small>Wii U RGBA8 and supported BC formats</small><input id="bflimInput" type="file" accept=".bflim,application/octet-stream"></label>
+          <div class="file-selected" id="bflimSelected">No BFLIM file selected</div>
+          <button class="primary" id="extractBflimBtn" disabled>Extract PNG <span>→</span></button>
+          <div class="progress" id="bflimProgress"><div></div></div>
+          <div class="result" id="bflimResult" aria-live="polite"></div>
+          <p class="bfres-note">Uses the included GTX Extractor GX2 decoder. Unsupported BFLIM encodings are reported; they are not converted to placeholder images.</p>
+        </article>
+        <article class="tool-card" id="ctrBflimTool">
+          <div class="card-heading"><div class="tool-icon">▧</div><div><div class="kicker">3DS BFLIM TO PNG</div><h2>Inspect a 3DS layout texture</h2></div></div>
+          <p>Decode Nintendo 3DS textures from the editor and theater resource archives. Processing stays in your browser and does not modify either game dump.</p>
+          <label class="dropzone" for="ctrBflimInput"><span class="upload-icon">↑</span><b>Choose a 3DS BFLIM texture</b><small>Little-endian Nintendo 3DS resources</small><input id="ctrBflimInput" type="file" accept=".bflim,application/octet-stream"></label>
+          <div class="file-selected" id="ctrBflimSelected">No 3DS BFLIM selected</div>
+          <button class="primary" id="extractCtrBflimBtn" disabled>Extract PNG <span>→</span></button>
+          <div class="progress" id="ctrBflimProgress"><div></div></div>
+          <div class="result" id="ctrBflimResult" aria-live="polite"></div>
+          <p class="bfres-note">Verified formats include ETC1, ETC1A4, RGB565, RGBA4 and LA4. Unverified formats are reported rather than guessed.</p>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">▤</div><div><div class="kicker">BFLYT LAYOUT SECTIONS</div><h2>Split a BFLYT layout</h2></div></div>
+          <p>Export the Wii U Cafe layout header and each top-level section as a raw file. JSON also extracts text-pane strings and summarizes pane names, visibility, transforms, and dimensions; this does not render or edit the layout.</p>
+          <label class="dropzone" for="bflytInput"><span class="upload-icon">↑</span><b>Choose a BFLYT layout</b><small>Wii U Cafe FLYT files</small><input id="bflytInput" type="file" accept=".bflyt,application/octet-stream"></label>
+          <div class="file-selected" id="bflytSelected">No BFLYT file selected</div>
+          <button class="primary" id="extractBflytBtn" disabled>Export raw sections <span>→</span></button>
+          <div class="progress" id="bflytProgress"><div></div></div>
+          <div class="result" id="bflytResult" aria-live="polite"></div>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">◷</div><div><div class="kicker">BFLAN ANIMATION SECTIONS</div><h2>Split a BFLAN animation</h2></div></div>
+          <p>Export the Wii U Cafe animation header and each top-level section as a raw file. JSON includes animation names, frame ranges, groups, textures, pane/tag summaries, and supported track keyframes. This does not preview or edit animations.</p>
+          <label class="dropzone" for="bflanInput"><span class="upload-icon">↑</span><b>Choose a BFLAN animation</b><small>Wii U Cafe FLAN files</small><input id="bflanInput" type="file" accept=".bflan,application/octet-stream"></label>
+          <div class="file-selected" id="bflanSelected">No BFLAN file selected</div>
+          <button class="primary" id="extractBflanBtn" disabled>Export raw sections <span>→</span></button>
+          <div class="progress" id="bflanProgress"><div></div></div>
+          <div class="result" id="bflanResult" aria-live="polite"></div>
+        </article>
+        <article class="tool-card" id="mapbinTool">
+          <div class="card-heading"><div class="tool-icon">⌖</div><div><div class="kicker">MAPBIN LEVEL EDITOR</div><h2>Edit a MAPBIN file</h2></div></div>
+          <p>Open a level, move positioned objects in the schematic view, edit the complete tree as JSON, then rebuild the MAPBIN locally. This browser-side editor handles file placement and structured data; game models and textures are not rendered.</p>
+          <label class="dropzone compact-dropzone" for="mapbinInput"><span class="upload-icon">↑</span><b>Choose a MAPBIN level</b><small>.mapbin · up to 128 MiB · browser-only</small><input id="mapbinInput" type="file" accept=".mapbin,application/octet-stream"></label>
+          <div class="file-selected" id="mapbinSelected">No MAPBIN file selected</div>
+          <div class="result" id="mapbinSummary" aria-live="polite"></div>
+          <section class="mapbin-visual-editor" aria-label="Visual MAPBIN placement editor">
+            <div class="mapbin-visual-heading"><strong>Level placement</strong><span>Schematic coordinates · no game models</span></div>
+            <canvas id="mapbinCanvas" tabindex="0" aria-label="MAPBIN object placement canvas. Select or drag a marker to change its coordinates."></canvas>
+            <div class="mapbin-visual-controls">
+              <label class="mapbin-node-picker">Selected node<select id="mapbinVisualNodeSelect" disabled><option>Load a MAPBIN level</option></select></label>
+              <label>X<input id="mapbinVisualX" type="number" step="0.1" disabled></label>
+              <label>Y<input id="mapbinVisualY" type="number" step="0.1" disabled></label>
+              <label>Z<input id="mapbinVisualZ" type="number" step="0.1" disabled></label>
+              <button class="secondary-action" id="applyMapbinPositionBtn" type="button" disabled>Apply coordinates</button>
+            </div>
+            <p class="mapbin-visual-status" id="mapbinVisualStatus" aria-live="polite">Load a MAPBIN to view its positioned nodes.</p>
+          </section>
+          <textarea id="mapbinJson" class="mapbin-json" aria-label="Editable MAPBIN level JSON" spellcheck="false" disabled placeholder="Load a MAPBIN file to edit its level data as JSON."></textarea>
+          <div class="mapbin-actions">
+            <button class="secondary-action" id="downloadMapbinJsonBtn" type="button" disabled>Download JSON</button>
+            <button class="primary" id="rebuildMapbinBtn" type="button" disabled>Rebuild MAPBIN <span>→</span></button>
+          </div>
+          <div class="progress" id="mapbinProgress"><div></div></div>
+          <div class="result" id="mapbinResult" aria-live="polite"></div>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">♫</div><div><div class="kicker">BARS SOUND ARCHIVE</div><h2>Extract a BARS library</h2></div></div>
+          <p>Extract named AMTA metadata and embedded Wii U audio assets. Supported waves and streams continue through to WAV; unknown payloads are kept as raw data and reported.</p>
+          <label class="dropzone" for="barsInput"><span class="upload-icon">↑</span><b>Choose a BARS archive</b><small>.bars · up to 512 MiB · temporary Replit processing</small><input id="barsInput" type="file" accept=".bars,application/octet-stream"></label>
+          <div class="file-selected" id="barsSelected">No BARS file selected</div>
+          <button class="primary" id="extractBarsBtn" disabled>Extract BARS audio on Replit <span>→</span></button>
+          <div class="progress" id="barsProgress"><div></div></div>
+          <div class="result" id="barsResult" aria-live="polite"></div>
+          <a id="barsDownload" class="download-link" hidden>Download extracted BARS audio ZIP</a>
+          <button class="secondary-action" id="barsSave" type="button" hidden>Save ZIP to private library</button>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">♫</div><div><div class="kicker">BFGRP AUDIO GROUP</div><h2>Extract a BFGRP group</h2></div></div>
+          <p>Read the BFGRP INFO references and FILE payloads, then recursively convert supported embedded audio. The original archive and unrecognized payloads are retained.</p>
+          <label class="dropzone" for="bfgrpInput"><span class="upload-icon">↑</span><b>Choose a BFGRP group</b><small>.bfgrp · up to 512 MiB · temporary Replit processing</small><input id="bfgrpInput" type="file" accept=".bfgrp,application/octet-stream"></label>
+          <div class="file-selected" id="bfgrpSelected">No BFGRP file selected</div>
+          <button class="primary" id="extractBfgrpBtn" disabled>Extract BFGRP audio on Replit <span>→</span></button>
+          <div class="progress" id="bfgrpProgress"><div></div></div>
+          <div class="result" id="bfgrpResult" aria-live="polite"></div>
+          <a id="bfgrpDownload" class="download-link" hidden>Download extracted BFGRP audio ZIP</a>
+          <button class="secondary-action" id="bfgrpSave" type="button" hidden>Save ZIP to private library</button>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">▤</div><div><div class="kicker">SARC / SZS / YAZ0</div><h2>Extract a compressed archive</h2></div></div>
+          <p>Extract SARC files directly and decode Yaz0-compressed SZS/SARC archives. Nested supported game files continue through the recursive extractor.</p>
+          <label class="dropzone" for="sarcInput"><span class="upload-icon">↑</span><b>Choose a SARC or Yaz0 archive</b><small>.sarc · .szs · .yaz0 · up to 512 MiB</small><input id="sarcInput" type="file" accept=".sarc,.szs,.yaz0,application/octet-stream"></label>
+          <div class="file-selected" id="sarcSelected">No SARC/SZS file selected</div>
+          <button class="primary" id="extractSarcBtn" disabled>Extract archive on Replit <span>→</span></button>
+          <div class="progress" id="sarcProgress"><div></div></div>
+          <div class="result" id="sarcResult" aria-live="polite"></div>
+          <a id="sarcDownload" class="download-link" hidden>Download extracted archive ZIP</a>
+          <button class="secondary-action" id="sarcSave" type="button" hidden>Save ZIP to private library</button>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">♫</div><div><div class="kicker">BFSEQ SOUND SEQUENCE</div><h2>Extract BFSEQ sequence data</h2></div></div>
+          <p>Extract the bounded DATA event stream and any LABL section. This is sequence code, not rendered audio; producing WAV requires its sound bank and a compatible synthesizer.</p>
+          <label class="dropzone" for="bfseqInput"><span class="upload-icon">↑</span><b>Choose a BFSEQ sequence</b><small>.bfseq · up to 512 MiB · temporary Replit processing</small><input id="bfseqInput" type="file" accept=".bfseq,application/octet-stream"></label>
+          <div class="file-selected" id="bfseqSelected">No BFSEQ file selected</div>
+          <button class="primary" id="extractBfseqBtn" disabled>Extract BFSEQ data on Replit <span>→</span></button>
+          <div class="progress" id="bfseqProgress"><div></div></div>
+          <div class="result" id="bfseqResult" aria-live="polite"></div>
+          <a id="bfseqDownload" class="download-link" hidden>Download extracted BFSEQ data ZIP</a>
+          <button class="secondary-action" id="bfseqSave" type="button" hidden>Save ZIP to private library</button>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">文</div><div><div class="kicker">MSBP MESSAGE PROJECT</div><h2>Extract an MSBP project</h2></div></div>
+          <p>Export project sections, CTI1 strings, and SLB1 label groups as JSON and raw section files. MSBP is project metadata; dialogue text is stored in MSBT.</p>
+          <label class="dropzone" for="msbpInput"><span class="upload-icon">↑</span><b>Choose an MSBP project</b><small>.msbp · up to 512 MiB · temporary Replit processing</small><input id="msbpInput" type="file" accept=".msbp,application/octet-stream"></label>
+          <div class="file-selected" id="msbpSelected">No MSBP project selected</div>
+          <button class="primary" id="extractMsbpBtn" disabled>Extract MSBP project on Replit <span>→</span></button>
+          <div class="progress" id="msbpProgress"><div></div></div>
+          <div class="result" id="msbpResult" aria-live="polite"></div>
+          <a id="msbpDownload" class="download-link" hidden>Download extracted MSBP project ZIP</a>
+          <button class="secondary-action" id="msbpSave" type="button" hidden>Save ZIP to private library</button>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">♫</div><div><div class="kicker">BFSAR SOUND ARCHIVE</div><h2>Extract a BFSAR audio library</h2></div></div>
+          <p>In one run, read the INFO references and FILE pool, extract named audio assets, open nested BFWAR wave archives, and convert supported BFWAV tracks to WAV. The original archive stays in the ZIP.</p>
+          <label class="dropzone" for="bfsarInput"><span class="upload-icon">↑</span><b>Choose a BFSAR archive</b><small>Wii U Cafe FSAR files</small><input id="bfsarInput" type="file" accept=".bfsar,application/octet-stream"></label>
+          <div class="file-selected" id="bfsarSelected">No BFSAR file selected</div>
+          <button class="primary" id="extractBfsarBtn" disabled>Extract audio library on Replit <span>→</span></button>
+          <div class="progress" id="bfsarProgress"><div></div></div>
+          <div class="result" id="bfsarResult" aria-live="polite"></div>
+          <a id="bfsarDownload" class="download-link" hidden>Download audio library ZIP</a>
+          <button class="secondary-action" id="bfsarSave" type="button" hidden>Save ZIP to private library</button>
+          <p class="bfres-note">BFSAR uploads are processed in temporary Replit storage. BFWAV and supported stream files are converted to WAV in the same run. Sequence/label files such as .bfseq, .seq, and .labl are data, not standalone audio; rendering them requires matching sound banks and wave samples. Unsupported audio containers are kept and listed in the report.</p>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">♫</div><div><div class="kicker">BFWAR WAVE ARCHIVE</div><h2>Extract a BFWAR library</h2></div></div>
+          <p>Unpack the wave table and embedded BFWAV/BCWAV files. Supported Wii U waves are converted to WAV in the same run; the archive and a wave manifest are included in the output ZIP.</p>
+          <label class="dropzone" for="bfwarInput"><span class="upload-icon">↑</span><b>Choose a BFWAR archive</b><small>Wii U FWAR or CTR CWAR · up to 512 MiB</small><input id="bfwarInput" type="file" accept=".bfwar,.bcwar,application/octet-stream"></label>
+          <div class="file-selected" id="bfwarSelected">No BFWAR file selected</div>
+          <button class="primary" id="extractBfwarBtn" disabled>Extract waves on Replit <span>→</span></button>
+          <div class="progress" id="bfwarProgress"><div></div></div>
+          <div class="result" id="bfwarResult" aria-live="polite"></div>
+          <a id="bfwarDownload" class="download-link" hidden>Download extracted waves ZIP</a>
+          <button class="secondary-action" id="bfwarSave" type="button" hidden>Save ZIP to private library</button>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">⌘</div><div><div class="kicker">BSON TO JSON</div><h2>Convert BSON to JSON</h2></div></div>
+          <p>Decode a Good-Feel BSON file in your browser with the Rust/WASM engine, then download the JSON result. The file stays on your device.</p>
+          <label class="dropzone" for="bsonInput"><span class="upload-icon">↑</span><b>Choose a BSON file</b><small>Click to select a .bson file</small><input id="bsonInput" type="file" accept=".bson,application/octet-stream"></label>
+          <div class="file-selected" id="bsonSelected">No BSON file selected</div>
+          <button class="primary" id="decodeBsonBtn" disabled>Convert to JSON <span>→</span></button>
+          <div class="progress" id="bsonProgress"><div></div></div>
+          <div class="result" id="bsonResult" aria-live="polite"></div>
+          <a id="bsonDownload" class="download-link" hidden>Download JSON</a>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">文</div><div><div class="kicker">MSBT TO JSON</div><h2>Extract message text</h2></div></div>
+          <p>Read labeled MSBT messages and export text, message IDs, sections, and raw bytes for tagged entries as JSON. Also included in “Extract everything.” Limit: 128 MiB.</p>
+          <label class="dropzone" for="msbtInput"><span class="upload-icon">↑</span><b>Choose an MSBT file</b><small>.msbt or .wmbt · file stays in your browser</small><input id="msbtInput" type="file" accept=".msbt,.wmbt,application/octet-stream"></label>
+          <div class="file-selected" id="msbtSelected">No MSBT file selected</div>
+          <button class="primary" id="convertMsbtBtn" disabled>Export messages as JSON <span>→</span></button>
+          <div class="progress" id="msbtProgress"><div></div></div>
+          <div class="result" id="msbtResult" aria-live="polite"></div>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">Aa</div><div><div class="kicker">BFFNT FONT DATA</div><h2>Extract a BFFNT font</h2></div></div>
+          <p>Export font metrics and character maps as JSON, keep each original texture sheet, and decode supported Wii U font-sheet formats to PNG. Also included in “Extract everything.”</p>
+          <label class="dropzone" for="bffntInput"><span class="upload-icon">↑</span><b>Choose a BFFNT font</b><small>.bffnt · .bcfnt · .brfnt</small><input id="bffntInput" type="file" accept=".bffnt,.bcfnt,.brfnt,application/octet-stream"></label>
+          <div class="file-selected" id="bffntSelected">No font file selected</div>
+          <button class="primary" id="extractBffntBtn" disabled>Export font data ZIP <span>→</span></button>
+          <div class="progress" id="bffntProgress"><div></div></div>
+          <div class="result" id="bffntResult" aria-live="polite"></div>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">♫</div><div><div class="kicker">GAME AUDIO CONVERTER</div><h2>Convert game audio</h2></div></div>
+          <p>Batch-convert supported Nintendo game audio and common audio files to WAV, FLAC, MP3, or OGG. BFWAV is decoded with vgmstream; conversion runs on Replit and returns a ZIP.</p>
+          <label class="dropzone" for="audioInput"><span class="upload-icon">↑</span><b>Choose audio files</b><small>BFWAV · BWAV · BRSTM · BFSTM · BCSTM · ADX · HCA · MSF · more</small><input id="audioInput" type="file" accept=".aac,.adx,.aif,.aiff,.bfstm,.bfwav,.bwav,.bcstm,.brstm,.flac,.hca,.m4a,.mp3,.msf,.ogg,.wav,.xwma" multiple></label>
+          <div class="file-selected" id="audioSelected">No audio files selected</div>
+          <div class="settings">
+            <label>Output format<select id="audioOutput"><option value="wav" selected>WAV</option><option value="flac">FLAC</option><option value="mp3">MP3</option><option value="ogg">OGG Vorbis</option></select></label>
+          </div>
+          <button class="primary" id="convertAudioBtn" disabled>Convert audio to ZIP <span>→</span></button>
+          <div class="progress" id="audioProgress"><div></div></div>
+          <div class="result" id="audioResult" aria-live="polite"></div>
+          <p class="bfres-note">Uploads are temporary (512 MiB per file, 2 GiB total). Originals are not included in this ZIP. Loop markers and format-specific metadata may not carry over.</p>
+        </article>
+        <article class="tool-card">
+          <div class="card-heading"><div class="tool-icon">♫</div><div><div class="kicker">BFWAV TO WAV</div><h2>Convert a BFWAV file</h2></div></div>
+          <p>Decode a Wii U Cafe BFWAV sound file with vgmstream and download the PCM audio as WAV. Also included in “Extract everything.”</p>
+          <label class="dropzone" for="bfwavInput"><span class="upload-icon">↑</span><b>Choose a BFWAV file</b><small>.bfwav · up to 512 MiB</small><input id="bfwavInput" type="file" accept=".bfwav,application/octet-stream"></label>
+          <div class="file-selected" id="bfwavSelected">No BFWAV file selected</div>
+          <button class="primary" id="convertBfwavBtn" disabled>Convert to WAV <span>→</span></button>
+          <div class="progress" id="bfwavProgress"><div></div></div>
+          <div class="result" id="bfwavResult" aria-live="polite"></div>
+        </article>
+      </section>
+
+      <section class="tool-card private-library" id="privateLibrary" aria-labelledby="libraryHeading" hidden>
+        <div class="card-heading">
+          <div class="tool-icon">▣</div>
+          <div><div class="kicker">PRIVATE SERVER FILES</div><h2 id="libraryHeading">Saved extractions</h2></div>
+          <button class="account-link" id="lockPrivateLibrary" type="button">Lock private files</button>
+        </div>
+        <p>Access is shared: anyone with the passphrase can view, download, and delete these saved ZIPs. Send a saved ZIP directly from private server storage to a Google Drive account; choose the account each time. Drive access is limited to WoollyTools-created exports.</p>
+        <div class="result" id="libraryResult" aria-live="polite"></div>
+        <small class="drive-export-note">Transfers stream from private server storage in resumable chunks and do not download the ZIP to this device. Closing this tab pauses a transfer; reopen the library and choose Resume.</small>
+        <div class="saved-file-list" id="savedFileList"></div>
+      </section>
+
+      <section class="footnote">
+        <div><span class="dot"></span><b>Local processing</b><p>Standalone GFA, BSON, MSBT, BFFNT, BFRES, GTX, BFLIM, BFLYT, and BFLAN tools run in your browser. SARC/SZS, BFSAR, BFWAR, BARS, BFGRP, BFSEQ, MSBP, RPX, and bulk extraction upload files to Replit for temporary processing.</p></div>
+        <div><span class="dot"></span><b>Rust-powered</b><p>Uses the <code>gfarch</code> Rust library that powers Tangle's GFA handling.</p></div>
+        <div><span class="dot"></span><b>Made for modding</b><p>Start with extraction and repacking. More Yoshi-specific editors can come later.</p></div>
+      </section>
+    </main>
+    <footer>
+      WOOLLYTOOLS <span>·</span> COMMUNITY MODDING WORKSPACE
+      <small class="license-notice">Includes GTX Extractor v5.4, WiiURPXTool, and nWiiURecomp components under GPL-3.0, plus gfbson under MIT. <a href="./gtx-extractor/COPYING" target="_blank" rel="noreferrer">GTX license</a>. <a href="./wiiu-extractors/ATTRIBUTIONS.md" target="_blank" rel="noreferrer">Other tool attributions and licenses</a>.</small>
+    </footer>
+  </div>
+  <section class="unlock-gate" id="unlockGate" role="dialog" aria-modal="true" aria-labelledby="unlockTitle" hidden>
+    <div class="unlock-panel">
+      <div class="brand-mark">W</div>
+      <div class="kicker">WOOLLYTOOLS WORKSPACE</div>
+      <h2 id="unlockTitle">Private file access</h2>
+      <p>Enter the shared passphrase to show saved extractions. The public extractors remain available.</p>
+      <form class="unlock-controls" id="unlockForm">
+        <input id="accessPhraseInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Access phrase" placeholder="Access phrase">
+        <button class="account-link" type="submit">Open private files</button>
+        <button class="unlock-cancel" id="unlockCancel" type="button">Cancel</button>
+      </form>
+      <div class="unlock-feedback" id="unlockFeedback" aria-live="polite">Enter the access phrase to continue.</div>
+    </div>
+  </section>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#161a20">
+  <meta name="description" content="Open Yoshi's Woolly World GFA archives and edit supported MAPBIN and Good-Feel BSON files locally.">
+  <meta property="og:title" content="Merino Browser">
+  <meta property="og:description" content="A local browser editor for Yoshi's Woolly World level and BSON data.">
+  <title>Merino Browser — WoollyTools</title>
+  <link rel="icon" href="data:,">
+</head>
+<body class="merino-page">
+  <header class="merino-header">
+    <a href="/" data-merino-back aria-label="Back to Studio">← <span>WoollyTools Studio</span></a>
+    <div><strong>MERINO</strong><span>YOSHI'S WOOLLY WORLD EDITOR · BROWSER PORT</span></div>
+  </header>
+  <main class="merino-main">
+    <section class="merino-intro">
+      <p class="merino-eyebrow">LOCAL GAME-DATA EDITOR</p>
+      <h1>Merino <span>Browser.</span></h1>
+      <p>Open a Good-Feel archive or an individual level/data file. Edit MAPBIN placements and BSON JSON locally, then download a rebuilt copy. The source file is never overwritten.</p>
+    </section>
+
+    <section class="merino-workspace" aria-label="Merino editor">
+      <aside class="merino-sidebar">
+        <div class="merino-open-row">
+          <label class="merino-open" for="merinoFile">Open GFA or file<input id="merinoFile" type="file" accept=".gfa,.mapbin,.bson,.mappath,.MapScene,application/octet-stream"></label>
+          <button id="merinoSaveArchive" type="button" disabled>Save rebuilt GFA</button>
+        </div>
+        <div class="merino-history-row" aria-label="Edit history">
+          <button id="merinoUndo" type="button" disabled title="Undo (Ctrl+Z)">Undo</button>
+          <button id="merinoRedo" type="button" disabled title="Redo (Ctrl+Y)">Redo</button>
+        </div>
+        <input id="merinoSearch" type="search" placeholder="Filter archive paths…" aria-label="Filter archive paths" disabled>
+        <button id="merinoExportFilteredZip" type="button" disabled>Download filtered paths as ZIP</button>
+        <button id="merinoDeleteFilteredEntries" type="button" disabled>Delete filtered files</button>
+        <label class="merino-batch-rename-label" hidden>Filtered paths starting with<input id="merinoRenameSourcePrefix" type="text" autocomplete="off" placeholder="content/old-folder"></label>
+        <label class="merino-batch-rename-label" hidden>Rename that prefix to<input id="merinoRenameDestinationPrefix" type="text" autocomplete="off" placeholder="Leave empty to move files to archive root"></label>
+        <button id="merinoRenameFilteredEntries" type="button" disabled hidden>Rename filtered paths</button>
+        <div class="merino-archive-options" id="merinoArchiveOptions" hidden>
+          <span>GFA output: v3.1 · BPE · default offset</span>
+          <label>Selected entry path<input id="merinoGfaEntryPath" type="text" autocomplete="off"></label>
+          <div class="merino-gfa-edit-row">
+            <button id="merinoRenameGfaEntry" type="button" disabled>Rename selected</button>
+            <button id="merinoDeleteGfaEntry" type="button" disabled>Delete selected</button>
+          </div>
+          <label>Folder path for added files<input id="merinoGfaAddPrefix" type="text" placeholder="Optional, e.g. content/custom"></label>
+          <label class="merino-add-files">Add files<input id="merinoGfaAddFiles" type="file" multiple></label>
+          <label class="merino-add-files">Add folder<input id="merinoGfaAddFolder" type="file" webkitdirectory directory multiple></label>
+          <label class="merino-replace-existing"><input id="merinoReplaceExistingGfaPaths" type="checkbox">Replace existing files at matching paths</label>
+          <button id="merinoAddGfaFiles" type="button" disabled>Add to GFA</button>
+        </div>
+        <div id="merinoFileList" class="merino-file-list" role="tree" aria-label="Archive files">
+          <p class="merino-empty">Open a .gfa archive to list its files.</p>
+        </div>
+        <p id="merinoStatus" class="merino-status" role="status" aria-live="polite">Files stay on this device while you edit.</p>
+      </aside>
+
+      <section class="merino-editor">
+        <header class="merino-file-heading">
+          <div><span id="merinoFormat" class="merino-format">READY</span><h2 id="merinoSelectedName">No file selected</h2><p id="merinoSelectedPath">Open a GFA archive or a .mapbin / .bson file.</p></div>
+          <button id="merinoDownloadFile" type="button" disabled>Download selected file</button>
+        </header>
+
+        <section id="merinoMapbinEditor" class="merino-tool" hidden>
+          <div class="merino-tool-heading"><strong>MAPBIN level editor</strong><span>Shift/Ctrl-click to select several markers. Focus the canvas: Ctrl+A selects all markers, Esc clears selection. Drag or delete the selected group; edit properties one node at a time.</span></div>
+          <div class="merino-catalog-actions">
+            <button id="merinoDownloadObjectData" type="button">Fetch latest object and image data</button>
+            <label class="merino-object-catalog-upload" for="merinoObjectCatalogFile">Load objectdata.json<input id="merinoObjectCatalogFile" type="file" accept=".json,application/json"></label>
+          </div>
+          <small id="merinoObjectCatalogInfo" class="merino-help">Fetches the public Merino object settings and sprite index; sprites download only when needed. You can also load objectdata.json manually.</small>
+          <canvas id="merinoMapbinCanvas" aria-label="MAPBIN level placement canvas"></canvas>
+          <p id="merinoMapbinSelectionInfo" class="merino-mapbin-selection">Click a marker to select it; Shift/Ctrl-click to select several.</p>
+          <div class="merino-mapbin-controls">
+            <label>Level node<select id="merinoMapbinNode"></select></label>
+            <label>Plain-text node name<input id="merinoMapbinName" type="text" maxlength="64" disabled></label>
+            <button id="merinoApplyNodeName" type="button" disabled>Apply node name</button>
+            <label>X<input id="merinoMapbinX" type="number" step="any"></label>
+            <label>Y<input id="merinoMapbinY" type="number" step="any"></label>
+            <label>Z<input id="merinoMapbinZ" type="number" step="any"></label>
+            <button id="merinoApplyPosition" type="button" disabled>Apply coordinates</button>
+            <label>New node type<select id="merinoMapbinNewType">
+              <option value="MapObjSet">Object</option>
+              <option value="MapItemSet">Item</option>
+              <option value="MapEnemySet">Enemy</option>
+              <option value="MapLocator">Locator</option>
+              <option value="MapPath">Path</option>
+              <option value="MapRect">Rectangle</option>
+              <option value="MapCircle">Circle</option>
+              <option value="MapPolySet">Collision line</option>
+              <option value="MapTerrain">Terrain</option>
+            </select></label>
+            <label>New node name<input id="merinoMapbinNewName" type="text" maxlength="64" placeholder="Optional game object name"></label>
+            <button id="merinoAddMapbinNode" type="button" disabled>Add at X/Y</button>
+            <label>Duplicate ΔX<input id="merinoMapbinDuplicateX" type="number" step="any" value="4"></label>
+            <label>Duplicate ΔY<input id="merinoMapbinDuplicateY" type="number" step="any" value="4"></label>
+            <button id="merinoDuplicateMapbinNode" type="button" disabled>Duplicate selected node</button>
+            <button id="merinoDeleteMapbinNode" type="button" disabled>Delete selected node</button>
+            <button id="merinoRebuildMapbin" type="button" disabled>Rebuild MAPBIN</button>
+          </div>
+          <section id="merinoObjectParameterPanel" class="merino-object-parameters" hidden>
+            <strong id="merinoObjectParameterHeading">Object settings</strong>
+            <p id="merinoObjectParameterDescription" class="merino-help"></p>
+            <div id="merinoObjectParameterFields"></div>
+          </section>
+          <details class="merino-node-properties">
+            <summary>Edit selected node data</summary>
+            <textarea id="merinoNodeJson" spellcheck="false" aria-label="Selected MAPBIN node properties"></textarea>
+            <button id="merinoApplyNodeData" type="button" disabled>Apply node data</button>
+          </details>
+          <p id="merinoMapbinInfo" class="merino-help"></p>
+        </section>
+
+        <section id="merinoBsonEditor" class="merino-tool" hidden>
+          <div class="merino-tool-heading"><strong>Good-Feel BSON editor</strong><span>Edit supported BSON values as JSON. The v2/v3 version and byte order are preserved.</span></div>
+          <textarea id="merinoBsonJson" spellcheck="false" aria-label="BSON JSON data"></textarea>
+          <div class="merino-bson-actions">
+            <input id="merinoImportJson" type="file" accept=".json,application/json" hidden>
+            <button id="merinoImportJsonButton" type="button">Import JSON</button>
+            <button id="merinoExportJson" type="button">Export JSON</button>
+            <button id="merinoValidateBson" type="button">Validate JSON</button>
+            <button id="merinoRebuildBson" type="button">Rebuild BSON</button>
+          </div>
+          <p id="merinoBsonInfo" class="merino-help"></p>
+        </section>
+
+        <section id="merinoReadOnly" class="merino-readonly">
+          <p>Select a .mapbin or BSON-family file from the archive list to edit it.</p>
+          <section id="merinoImagePreview" class="merino-image-preview" hidden>
+            <img id="merinoPreviewImage" alt="Local archive image preview" hidden>
+            <p id="merinoImagePreviewStatus">Loading image preview from this device…</p>
+          </section>
+          <pre id="merinoMetadata"></pre>
+        </section>
+      </section>
+    </section>
+    <p class="merino-disclaimer">This browser port supports local GFA browsing and entry edits, common raster-image previews, MAPBIN placement with optional live object settings and sprite data, and Good-Feel BSON editing. Sprite refresh needs an internet connection; unsupported native desktop workflows are not represented as complete.</p>
+  </main>
+  <script type="module" src="./merino-entry.js"></script>
+</body>
+</html>

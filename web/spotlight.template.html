@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>Spotlight Browser · WoollyTools Studio</title>
+</head>
+<body>
+  <main class="spotlight-app">
+    <header class="spotlight-topbar">
+      <a href="/" id="spotlightBack">← WoollyTools Studio</a>
+      <div><strong>SPOTLIGHT</strong><span>SUPER MARIO 3D WORLD · BROWSER PORT</span></div>
+    </header>
+    <section class="spotlight-heading">
+      <p class="eyebrow">LOCAL STAGE DATA EDITOR</p>
+      <h1>Spotlight <em>Browser.</em></h1>
+      <p>Open a 3D World SARC/SZS stage, inspect BYML scene placements, edit coordinates or structured data, and export a rebuilt copy locally.</p>
+    </section>
+    <section class="spotlight-workbench">
+      <aside class="spotlight-sidebar">
+        <label class="spotlight-file-button" for="spotlightFile">Open stage SZS or BYML</label>
+        <input id="spotlightFile" type="file" accept=".szs,.sarc,.byml,.byaml,application/octet-stream">
+        <button id="spotlightSave" type="button" disabled>Save rebuilt stage</button>
+        <section id="spotlightArchiveTools" class="spotlight-archive-tools" hidden>
+          <label for="spotlightArchiveEntry">Stage archive file</label>
+          <select id="spotlightArchiveEntry"></select>
+          <label for="spotlightArchivePath">Entry path</label>
+          <input id="spotlightArchivePath" type="text" autocomplete="off">
+          <div class="spotlight-archive-actions">
+            <button id="spotlightRenameEntry" type="button" disabled>Rename</button>
+            <button id="spotlightDeleteEntry" type="button" disabled>Delete</button>
+          </div>
+          <label class="spotlight-file-pick" for="spotlightReplaceFile">Replacement file<input id="spotlightReplaceFile" type="file"></label>
+          <button id="spotlightReplaceEntry" type="button" disabled>Replace selected file</button>
+          <label for="spotlightAddPath">New entry path</label>
+          <input id="spotlightAddPath" type="text" placeholder="Stage/custom.bin">
+          <label class="spotlight-file-pick" for="spotlightAddFile">File to add<input id="spotlightAddFile" type="file"></label>
+          <button id="spotlightAddEntry" type="button" disabled>Add to stage</button>
+        </section>
+        <label class="control-label" for="spotlightByml">Scene BYML</label>
+        <select id="spotlightByml" disabled></select>
+        <section class="spotlight-placement-browser" aria-label="Scene placement list">
+          <strong>Scene placements</strong>
+          <input id="spotlightPlacementSearch" type="search" placeholder="Filter by object name or BYML path" aria-label="Filter scene placements">
+          <div id="spotlightPlacementList" role="listbox" aria-label="Positioned scene objects"></div>
+          <small id="spotlightPlacementCount">Open a BYML scene to list placements.</small>
+        </section>
+        <section class="spotlight-description-database" aria-label="Spotlight object database">
+          <strong>Spotlight object database</strong>
+          <label class="spotlight-file-pick" for="spotlightDescriptionDatabase">Load DescriptionDatabase.sodd<input id="spotlightDescriptionDatabase" type="file" accept=".sodd,application/octet-stream"></label>
+          <small id="spotlightDatabaseInfo">Load this database from your Spotlight distribution to search object descriptions locally.</small>
+          <input id="spotlightDatabaseSearch" type="search" placeholder="Search object names and settings" aria-label="Search Spotlight object database" disabled>
+          <small id="spotlightDatabaseMatch">No database loaded.</small>
+          <small id="spotlightDatabaseResultCount"></small>
+          <div id="spotlightDatabaseResults" role="listbox" aria-label="Spotlight object database results"></div>
+          <article id="spotlightDatabaseDetail" hidden></article>
+        </section>
+        <section id="spotlightPathTools" class="spotlight-path-tools" hidden>
+          <strong>BYML path points</strong>
+          <label for="spotlightPathSequence">Coordinate sequence</label>
+          <select id="spotlightPathSequence"></select>
+          <label for="spotlightPathPoint">Point</label>
+          <select id="spotlightPathPoint"></select>
+          <div class="spotlight-path-coordinates">
+            <label>X<input id="spotlightPathX" type="number" step="any"></label>
+            <label>Y<input id="spotlightPathY" type="number" step="any"></label>
+            <label>Z<input id="spotlightPathZ" type="number" step="any"></label>
+          </div>
+          <button id="spotlightApplyPathPoint" type="button">Apply point</button>
+          <div class="spotlight-archive-actions">
+            <button id="spotlightAddPathPoint" type="button">Add point</button>
+            <button id="spotlightInsertPathPoint" type="button">Insert after selected</button>
+            <button id="spotlightMovePathPointUp" type="button">Move point up</button>
+            <button id="spotlightMovePathPointDown" type="button">Move point down</button>
+            <button id="spotlightDeletePathPoint" type="button">Delete point</button>
+          </div>
+          <div class="spotlight-path-template">
+            <strong>Append path template</strong>
+            <label for="spotlightPathTemplate">Shape</label>
+            <select id="spotlightPathTemplate">
+              <option value="line">Line</option>
+              <option value="circle">Circle</option>
+              <option value="square">Square</option>
+            </select>
+            <label for="spotlightPathTemplateSize">Length, radius, or side</label>
+            <input id="spotlightPathTemplateSize" type="number" min="0.001" step="any" value="100">
+            <label for="spotlightPathTemplatePoints">Circle points</label>
+            <input id="spotlightPathTemplatePoints" type="number" min="3" max="500" step="1" value="12">
+            <button id="spotlightAppendPathTemplate" type="button">Append template from last point</button>
+            <small>Templates work on plain coordinate vectors. Points with extra data are left untouched.</small>
+          </div>
+          <small id="spotlightPathInfo"></small>
+        </section>
+        <label class="control-label" for="spotlightZoom">Scene zoom</label>
+        <input id="spotlightZoom" type="range" min="0.4" max="2.5" value="1" step="0.1" disabled>
+        <button id="spotlightFit" type="button" disabled>Fit scene</button>
+        <div class="spotlight-history-row" aria-label="Edit history">
+          <button id="spotlightUndo" type="button" disabled title="Undo (Ctrl+Z)">Undo</button>
+          <button id="spotlightRedo" type="button" disabled title="Redo (Ctrl+Y)">Redo</button>
+        </div>
+        <p id="spotlightStatus" class="spotlight-status" role="status">Choose a local Super Mario 3D World stage SZS or BYML.</p>
+        <p id="spotlightSelection" class="spotlight-selection">No scene object selected.</p>
+      </aside>
+      <section class="spotlight-main">
+        <div class="spotlight-canvas-wrap">
+          <canvas id="spotlightCanvas" tabindex="0" aria-label="3D World BYML scene placement preview"></canvas>
+          <div id="spotlightEmpty" class="spotlight-empty">Open a stage archive to view its BYML placement data.</div>
+        </div>
+        <small class="spotlight-canvas-hint">Top-down transform preview: arrows follow Rotate.Y and ellipses approximate Scale X/Z, not model geometry. Drag placements; Shift/Ctrl-click groups. Focus the canvas: Ctrl+A selects all, Esc clears, arrows nudge, Delete removes, and Shift+arrow moves 10 units.</small>
+        <section class="spotlight-inspector">
+          <div class="spotlight-coordinates">
+            <h2>Selected scene transform</h2>
+            <label>Position X<input id="spotlightX" type="number" step="any" disabled></label>
+            <label>Position Y<input id="spotlightY" type="number" step="any" disabled></label>
+            <label>Position Z<input id="spotlightZ" type="number" step="any" disabled></label>
+            <label>Rotation X<input id="spotlightRotateX" type="number" step="any" disabled></label>
+            <label>Rotation Y<input id="spotlightRotateY" type="number" step="any" disabled></label>
+            <label>Rotation Z<input id="spotlightRotateZ" type="number" step="any" disabled></label>
+            <label>Scale X<input id="spotlightScaleX" type="number" step="any" disabled></label>
+            <label>Scale Y<input id="spotlightScaleY" type="number" step="any" disabled></label>
+            <label>Scale Z<input id="spotlightScaleZ" type="number" step="any" disabled></label>
+            <label id="spotlightZoneLayerControl" class="spotlight-zone-layer" hidden><span id="spotlightLayerLabel">Object layer</span><input id="spotlightZoneLayer" type="text" autocomplete="off" disabled></label>
+            <button id="spotlightApplyPosition" type="button" disabled>Apply transform</button>
+            <section id="spotlightScalarInspector" class="spotlight-scalar-inspector" hidden>
+              <h3>Placement properties</h3>
+              <div id="spotlightPropertyFields" class="spotlight-property-fields"></div>
+              <button id="spotlightApplyProperties" type="button" disabled>Apply properties</button>
+              <small id="spotlightPropertyInfo"></small>
+            </section>
+            <div class="spotlight-copy-options">
+              <label>Copies<input id="spotlightDuplicateCount" type="number" min="1" max="500" step="1" value="1" disabled></label>
+              <label>Step X<input id="spotlightDuplicateX" type="number" step="any" value="100" disabled></label>
+              <label>Step Z<input id="spotlightDuplicateZ" type="number" step="any" value="0" disabled></label>
+            </div>
+            <button id="spotlightDuplicate" type="button" disabled>Create placement copies</button>
+            <section id="spotlightCreateFromType" class="spotlight-create-from-type" hidden>
+              <strong>Add another object from this list</strong>
+              <label for="spotlightPlacementTemplate">Existing object type</label>
+              <select id="spotlightPlacementTemplate"></select>
+              <div class="spotlight-path-coordinates">
+                <label>X<input id="spotlightNewPlacementX" type="number" step="any"></label>
+                <label>Z<input id="spotlightNewPlacementZ" type="number" step="any"></label>
+              </div>
+              <button id="spotlightCreatePlacement" type="button">Add at position</button>
+              <small>Uses an object already present in the same stage list, preserving its required fields.</small>
+            </section>
+            <section id="spotlightGroupEditor" class="spotlight-group-editor" hidden>
+              <strong>Move selected group</strong>
+              <p>Shift/Ctrl-click scene markers to select or deselect placements.</p>
+              <label>ΔX<input id="spotlightGroupX" type="number" step="any" value="0"></label>
+              <label>ΔY<input id="spotlightGroupY" type="number" step="any" value="0"></label>
+              <label>ΔZ<input id="spotlightGroupZ" type="number" step="any" value="0"></label>
+              <button id="spotlightMoveSelected" type="button" disabled>Move selected together</button>
+              <label>Rotate Y around group center (degrees)<input id="spotlightGroupRotateY" type="number" step="any" value="0"></label>
+              <label>Group scale factor<input id="spotlightGroupScaleFactor" type="number" min="0.01" max="100" step="any" value="1"></label>
+              <button id="spotlightTransformSelected" type="button" disabled>Rotate / scale group</button>
+              <small>Rotates X/Z positions around their center, updates existing yaw fields, scales horizontal spacing, and scales existing Scale vectors. Y elevation stays unchanged.</small>
+              <label>Layer for selected placements<input id="spotlightGroupLayer" type="text" autocomplete="off" placeholder="Layer name" disabled></label>
+              <button id="spotlightApplyGroupLayer" type="button" disabled>Set selected layer</button>
+              <label>Shared property<select id="spotlightGroupProperty"></select></label>
+              <label>Set value<input id="spotlightGroupPropertyValue" type="text"></label>
+              <button id="spotlightApplyGroupProperty" type="button" disabled>Apply property to group</button>
+              <small id="spotlightGroupPropertyInfo"></small>
+            </section>
+            <button id="spotlightDelete" type="button" disabled>Delete placement</button>
+            <button id="spotlightRebuildByml" type="button" disabled>Rebuild BYML</button>
+          </div>
+          <label class="spotlight-json-label" for="spotlightJson">Structured BYML data (JSON)</label>
+          <textarea id="spotlightJson" spellcheck="false" disabled></textarea>
+          <div class="spotlight-json-actions">
+            <button id="spotlightApplyJson" type="button" disabled>Apply JSON edits</button>
+            <button id="spotlightDownloadByml" type="button" disabled>Download selected BYML</button>
+          </div>
+        </section>
+      </section>
+    </section>
+    <footer class="spotlight-footnote">
+      <p><strong>Scope:</strong> this independent browser tool edits SARC/SZS archives, scene placements, zone-placement transforms and layers, and BYML coordinate sequences when entries are represented as arrays of vectors. It can read a local Spotlight SODD description database, preserves unknown fields during edits, creates same-list placements from existing examples, and appends line, circle, or square templates to plain coordinate paths. It does not include Spotlight desktop’s OpenGL model renderer, zone mesh library, or every desktop feature. Other values the writer cannot preserve are blocked rather than silently changed.</p>
+      <p>Spotlight desktop source was supplied without a license file and is not redistributed here. This browser format tool is independently implemented and is not the original desktop application.</p>
+    </footer>
+  </main>
+  <script type="module" src="./spotlight-entry.js"></script>
+</body>
+</html>

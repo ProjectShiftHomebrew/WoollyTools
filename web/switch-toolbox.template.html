@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#171923">
+  <meta name="description" content="Browse Nintendo archives, textures, layouts, messages, and structured game data locally in the browser.">
+  <meta property="og:title" content="Switch WebBox">
+  <meta property="og:description" content="A browser-based Nintendo resource workbench with local preview and export tools.">
+  <title>Switch WebBox</title>
+  <link rel="icon" href="data:,">
+</head>
+<body class="switch-toolbox-page">
+  <header class="switch-page-header">
+    <a class="switch-page-back" href="/" aria-label="Back to WoollyTools Studio">← <span>WoollyTools Studio</span></a>
+      <div><strong>SWITCH WEBBOX</strong><span>SWITCH TOOLBOX BROWSER PORT</span></div>
+  </header>
+  <main class="switch-page-main switch-browser-main">
+    <section class="switch-page-intro">
+      <p class="eyebrow">NINTENDO RESOURCE WORKBENCH</p>
+      <h1>Switch WebBox <span>Browser.</span></h1>
+      <p>The browser port of Switch Toolbox. Open Nintendo resources, browse nested archive contents, inspect supported data, and export locally.</p>
+      <div class="switch-format-chips" aria-label="Supported browser formats">
+        <span>U8 / LZ10·11 ARC / SARC / SZS</span><span>GFA (GfArch, folders)</span><span>BFRES + 3D models + FSKA</span><span>BEA</span><span>PTCL effects</span><span>BCSV</span><span>KCL collision</span><span>BNTX</span><span>GTX</span><span>DDS</span><span>BARS / BFGRP / BFSAR</span><span>MSBT / MSBP</span><span>BYAML / BYML</span><span>AAMP</span><span>BSON</span><span>FSEQ</span><span>BFFNT</span><span>BFLIM</span><span>BFLYT / BFLAN</span><span>MAPBIN</span>
+      </div>
+    </section>
+    <section class="switch-browser-workspace" id="switchToolboxWorkbench">
+      <aside class="switch-browser-sidebar" aria-label="Opened Nintendo resources">
+        <div class="switch-browser-toolbar">
+          <label class="switch-open-button" for="switchOpenFiles">Open files<input id="switchOpenFiles" type="file" multiple></label>
+          <label class="switch-open-button switch-open-folder" for="switchOpenFolder">Open folder<input id="switchOpenFolder" type="file" webkitdirectory multiple></label>
+        </div>
+        <input class="switch-archive-search" id="switchFileSearch" type="search" placeholder="Filter files…" aria-label="Filter opened files" disabled>
+        <div class="switch-file-tree" id="switchFileTree" role="tree" aria-label="Opened files"></div>
+        <details class="switch-compression-tool" id="switchCompressionTool">
+          <summary>Compression tool</summary>
+          <label for="switchCompressionFormat">Format</label>
+          <select id="switchCompressionFormat"></select>
+          <label for="switchCompressionFile">File (or use the selected file)<input id="switchCompressionFile" type="file"></label>
+          <div class="switch-compression-actions">
+            <button class="secondary-action" id="switchCompressionDecompress" type="button">Decompress</button>
+            <button class="secondary-action" id="switchCompressionCompress" type="button">Compress</button>
+          </div>
+        </details>
+        <p class="switch-browser-status" id="switchBrowserStatus" role="status" aria-live="polite">Open Nintendo files or a folder to begin. Files stay in this browser.</p>
+      </aside>
+      <section class="switch-browser-editor" aria-label="File editor">
+        <header class="switch-selected-header">
+          <div><span class="switch-format-badge" id="switchSelectedFormat">READY</span><h2 id="switchSelectedName">No file selected</h2><p id="switchSelectedPath">Open one or more files to browse their formats.</p></div>
+          <div class="switch-file-actions">
+            <button class="secondary-action" id="switchDownloadOriginal" type="button" disabled>Download original</button>
+            <button class="secondary-action" id="switchDownloadJson" type="button" hidden>Export JSON</button>
+            <input id="switchZipContentsFilter" type="search" placeholder="Filter ZIP paths…" aria-label="Filter archive entries for ZIP export" disabled>
+            <button class="secondary-action" id="switchDeleteFilteredEntries" type="button" disabled>Delete matching (0)</button>
+            <button class="primary" id="switchDownloadEntries" type="button" disabled>Export matching entries as ZIP <span>→</span></button>
+          </div>
+        </header>
+        <section class="switch-format-tools switch-archive-edit-tools" id="switchArchiveEditTools" hidden>
+          <div class="switch-byaml-heading">
+            <strong>Archive replace and rebuild</strong>
+            <span>Replace a file inside its parent archive or rebuild the selected archive as a new local copy.</span>
+          </div>
+          <div class="switch-archive-history" aria-label="Archive edit history">
+            <button class="secondary-action" id="switchArchiveUndo" type="button" disabled>Undo archive edit</button>
+            <button class="secondary-action" id="switchArchiveRedo" type="button" disabled>Redo archive edit</button>
+          </div>
+          <label for="switchArchiveReplacement">Replacement file<input id="switchArchiveReplacement" type="file"></label>
+          <button class="secondary-action" id="switchReplaceArchiveEntry" type="button" disabled>Replace selected entry</button>
+          <button class="primary" id="switchRebuildArchive" type="button" hidden>Rebuild selected archive</button>
+          <label for="switchArchiveRenamePath">Rename/move selected entry<input id="switchArchiveRenamePath" type="text" placeholder="folder/new-name.bin"></label>
+          <button class="secondary-action" id="switchRenameArchiveEntry" type="button" disabled>Rename or move entry</button>
+          <label class="switch-archive-apply-parent" for="switchApplyResourceToParent">
+            <input id="switchApplyResourceToParent" type="checkbox">
+            Also apply rebuilt resource edits to this archive copy
+          </label>
+          <label for="switchArchiveAddPath">Archive path or folder prefix<input id="switchArchiveAddPath" type="text" placeholder="file.bin or folder/"></label>
+          <label for="switchArchiveAddFiles">Files to add<input id="switchArchiveAddFiles" type="file" multiple></label>
+          <label for="switchArchiveAddFolder">Folder to add<input id="switchArchiveAddFolder" type="file" webkitdirectory directory multiple></label>
+          <label class="switch-archive-replace-existing" for="switchArchiveReplaceExisting">
+            <input id="switchArchiveReplaceExisting" type="checkbox">
+            Replace files at matching paths
+          </label>
+          <button class="secondary-action" id="switchAddArchiveEntry" type="button" disabled>Add files</button>
+          <label for="switchArchivePathFilter">Filter paths inside this archive<input id="switchArchivePathFilter" type="search" placeholder="folder/file.ext"></label>
+          <button class="secondary-action" id="switchDeleteMatchingArchiveEntries" type="button" hidden disabled>Delete matching files</button>
+          <label for="switchArchiveRenameSourcePrefix">Rename matching paths from<input id="switchArchiveRenameSourcePrefix" type="text" placeholder="folder/old"></label>
+          <label for="switchArchiveRenameDestinationPrefix">Rename that prefix to<input id="switchArchiveRenameDestinationPrefix" type="text" placeholder="folder/new"></label>
+          <button class="secondary-action" id="switchRenameMatchingArchiveEntries" type="button" hidden disabled>Rename matching files</button>
+          <button class="secondary-action" id="switchDeleteArchiveEntry" type="button" hidden>Delete selected entry</button>
+          <small id="switchArchiveEditInfo">The source archive is never changed. Rebuilt files download to your device.</small>
+        </section>
+        <section class="switch-format-tools switch-model-tools" id="switchBfresModelTools" hidden>
+          <label for="switchBfresModelSelect">BFRES model</label>
+          <select id="switchBfresModelSelect"></select>
+          <canvas id="switchBfresModelCanvas" class="switch-model-canvas" aria-label="3D model preview"></canvas>
+          <div class="switch-model-actions">
+            <label class="switch-model-toggle"><input id="switchBfresTextures" type="checkbox" checked> Textures</label>
+            <label class="switch-model-toggle"><input id="switchBfresWireframe" type="checkbox"> Wireframe</label>
+            <button class="secondary-action" id="switchBfresResetCamera" type="button">Reset camera</button>
+            <button class="secondary-action" id="switchExportBfresObj" type="button">Export model as OBJ</button>
+          </div>
+          <div class="switch-model-actions switch-model-animation" id="switchBfresAnimationControls" hidden>
+            <label for="switchBfresAnimationSelect">Skeletal animation</label>
+            <select id="switchBfresAnimationSelect"></select>
+            <button class="secondary-action" id="switchBfresAnimationPlay" type="button">Play</button>
+            <input id="switchBfresAnimationFrame" type="range" min="0" max="0" step="1" value="0" aria-label="Animation frame">
+            <small id="switchBfresAnimationInfo"></small>
+          </div>
+          <div id="switchBfresShapeList" class="switch-model-shapes"></div>
+          <small id="switchBfresModelInfo">Drag to orbit, scroll to zoom, Shift+drag to pan. Loading model…</small>
+        </section>
+        <section class="switch-format-tools" id="switchBfresTextureTools" hidden>
+          <label for="switchBfresTextureSelect">BFRES texture</label>
+          <select id="switchBfresTextureSelect"></select>
+          <button class="secondary-action" id="switchExportBfresTexture" type="button">Export selected texture as PNG</button>
+          <button class="secondary-action" id="switchExportAllBfresTextures" type="button">Export all textures as PNG ZIP</button>
+          <input id="switchBfresReplacementGtx" type="file" accept=".gtx,application/octet-stream">
+          <button class="secondary-action" id="switchReplaceBfresTexture" type="button" disabled>Replace and download BFRES</button>
+          <small>Replacement GTX must match the original GX2 texture settings and payload sizes.</small>
+        </section>
+        <section class="switch-format-tools" id="switchBntxTextureTools" hidden>
+          <label for="switchBntxTextureSelect">BNTX texture</label>
+          <select id="switchBntxTextureSelect"></select>
+          <label for="switchBntxReplacementDds">Matching DDS mip-chain replacement<input id="switchBntxReplacementDds" type="file" accept=".dds,application/octet-stream"></label>
+          <button class="secondary-action" id="switchReplaceBntxTexture" type="button" disabled>Replace and download edited BNTX</button>
+          <small>Dimensions, native format, and mip count must match. Every mip is replaced in a separate BNTX copy; the original container remains unchanged.</small>
+        </section>
+        <section class="switch-format-tools" id="switchDdsTools" hidden>
+          <label>DDS texture conversion</label>
+          <button class="secondary-action" id="switchDdsToGtx" type="button">Convert BC1 DDS to GTX</button>
+          <small>Uses the local browser GTX runtime. BFRES replacement still checks exact texture compatibility.</small>
+        </section>
+        <section class="switch-format-tools switch-byaml-tools" id="switchByamlTools" hidden>
+          <div class="switch-byaml-heading">
+            <strong>BYAML / BYML JSON editor</strong>
+            <span>Edit the decoded structure and download a rebuilt copy. The original file is left unchanged.</span>
+          </div>
+          <textarea id="switchByamlJson" spellcheck="false" aria-label="BYAML JSON data"></textarea>
+          <div class="switch-byaml-actions">
+            <small id="switchByamlInfo"></small>
+            <button class="primary" id="switchByamlDownload" type="button">Rebuild and download BYAML</button>
+          </div>
+        </section>
+        <section class="switch-format-tools switch-byaml-tools" id="switchPtclTools" hidden>
+          <div class="switch-byaml-heading">
+            <strong>PTCL effect editor</strong>
+            <span>Edit emitter color tables (8 RGBA keys each) and replace effect textures with a same-size GTX. Every other byte stays unchanged.</span>
+          </div>
+          <div class="switch-model-actions">
+            <label for="switchPtclTextureSelect">Effect texture</label>
+            <select id="switchPtclTextureSelect"></select>
+            <input id="switchPtclTextureFile" type="file" accept=".gtx">
+            <button class="secondary-action" id="switchPtclTextureReplace" type="button">Replace texture</button>
+          </div>
+          <textarea id="switchPtclJson" spellcheck="false" aria-label="PTCL emitter colors"></textarea>
+          <div class="switch-byaml-actions">
+            <small id="switchPtclInfo"></small>
+            <button class="primary" id="switchPtclDownload" type="button">Rebuild and download PTCL</button>
+          </div>
+        </section>
+        <section class="switch-format-tools switch-model-tools" id="switchKclTools" hidden>
+          <label>KCL collision</label>
+          <canvas id="switchKclCanvas" class="switch-model-canvas" aria-label="Collision preview"></canvas>
+          <div class="switch-model-actions">
+            <label class="switch-model-toggle"><input id="switchKclWireframe" type="checkbox"> Wireframe</label>
+            <button class="secondary-action" id="switchKclExportObj" type="button">Export collision as OBJ</button>
+            <label for="switchKclObjFile">Replace from OBJ<input id="switchKclObjFile" type="file" accept=".obj,text/plain"></label>
+            <button class="secondary-action" id="switchKclReplace" type="button">Rebuild KCL from OBJ</button>
+          </div>
+          <div id="switchKclFlagList" class="switch-model-shapes"></div>
+          <label for="switchKclFlagMap" style="display:block;width:100%">Collision flag changes (JSON: {"0x0010": "0x0020"})</label>
+          <textarea id="switchKclFlagMap" style="width:100%;min-height:4.5rem" spellcheck="false" aria-label="KCL collision flag changes">{}</textarea>
+          <div class="switch-byaml-actions">
+            <small id="switchKclInfo"></small>
+            <button class="primary" id="switchKclApplyFlags" type="button">Apply flag changes and download</button>
+          </div>
+        </section>
+        <section class="switch-format-tools switch-byaml-tools" id="switchBcsvTools" hidden>
+          <div class="switch-byaml-heading">
+            <strong>BCSV table editor</strong>
+            <span>Edit rows as JSON (add or remove rows freely) and download a rebuilt copy. Column layout, padding and trailing bytes are kept.</span>
+          </div>
+          <textarea id="switchBcsvJson" spellcheck="false" aria-label="BCSV rows"></textarea>
+          <div class="switch-byaml-actions">
+            <small id="switchBcsvInfo"></small>
+            <button class="secondary-action" id="switchBcsvCsv" type="button">Export CSV</button>
+            <button class="primary" id="switchBcsvDownload" type="button">Rebuild and download BCSV</button>
+          </div>
+        </section>
+        <section class="switch-format-tools switch-byaml-tools" id="switchAampTools" hidden>
+          <div class="switch-byaml-heading">
+            <strong>AAMP parameter editor</strong>
+            <span>Edit AAMP v1 or v2 parameters and download a rebuilt copy. Unknown v2 fields stay read-only to avoid data loss.</span>
+          </div>
+          <section class="switch-aamp-tree">
+            <label for="switchAampSearch">Find a parameter by hash, type, or group<input id="switchAampSearch" type="search" placeholder="Search parameter tree"></label>
+            <small id="switchAampTreeInfo"></small>
+            <div id="switchAampParameterList" class="switch-aamp-parameter-list" aria-label="AAMP parameter tree"></div>
+          </section>
+          <textarea id="switchAampJson" spellcheck="false" aria-label="AAMP parameter tree"></textarea>
+          <div class="switch-byaml-actions">
+            <small id="switchAampInfo"></small>
+            <button class="primary" id="switchAampDownload" type="button">Rebuild and download AAMP</button>
+          </div>
+        </section>
+        <section class="switch-format-tools switch-byaml-tools" id="switchBsonTools" hidden>
+          <div class="switch-byaml-heading">
+            <strong>Good-Feel BSON editor</strong>
+            <span>Edit supported values as JSON and rebuild the original BSON version and byte order. Unsupported null or out-of-range values are refused.</span>
+          </div>
+          <textarea id="switchBsonJson" spellcheck="false" aria-label="Good-Feel BSON JSON data"></textarea>
+          <div class="switch-byaml-actions">
+            <small id="switchBsonInfo"></small>
+            <button class="primary" id="switchBsonDownload" type="button">Rebuild and download BSON</button>
+          </div>
+        </section>
+        <section class="switch-format-tools switch-byaml-tools" id="switchFseqTools" hidden>
+          <div class="switch-byaml-heading">
+            <strong>FSEQ event-byte editor</strong>
+            <span>Edit the DATA sequence as exact-length hexadecimal bytes. Section sizes, offsets, labels, and the original file remain unchanged; this does not synthesize or preview audio.</span>
+          </div>
+          <textarea id="switchFseqHex" spellcheck="false" aria-label="FSEQ event data hexadecimal bytes"></textarea>
+          <div class="switch-byaml-actions">
+            <small id="switchFseqInfo"></small>
+            <button class="primary" id="switchFseqDownload" type="button">Rebuild and download FSEQ</button>
+          </div>
+        </section>
+        <section class="switch-format-tools switch-byaml-tools" id="switchMsbtTools" hidden>
+          <div class="switch-byaml-heading">
+            <strong>MSBT message editor</strong>
+            <span>Edit plain text, import/export translation CSV, or append unlabeled messages. CSV labels and IDs are checked before import; existing control-code messages and other sections are preserved.</span>
+          </div>
+          <textarea id="switchMsbtJson" spellcheck="false" aria-label="MSBT messages"></textarea>
+          <div class="switch-byaml-actions">
+            <small id="switchMsbtInfo"></small>
+            <button id="switchMsbtExportCsv" type="button">Export CSV</button>
+            <button id="switchMsbtImportCsv" type="button">Import translations CSV</button>
+            <input id="switchMsbtCsvFile" type="file" accept=".csv,text/csv" hidden>
+            <button id="switchMsbtAdd" type="button">Add plain message</button>
+            <button class="primary" id="switchMsbtDownload" type="button">Rebuild and download MSBT</button>
+          </div>
+        </section>
+        <section class="switch-format-tools switch-byaml-tools" id="switchMsbpTools" hidden>
+          <div class="switch-byaml-heading">
+            <strong>MSBP message project editor</strong>
+            <span>Edit CTI1/SLB1 strings and download a rebuilt project. Section order, counts, IDs, and unknown section data stay intact.</span>
+          </div>
+          <textarea id="switchMsbpJson" spellcheck="false" aria-label="MSBP project sections"></textarea>
+          <div class="switch-byaml-actions">
+            <small id="switchMsbpInfo"></small>
+            <button class="primary" id="switchMsbpDownload" type="button">Rebuild and download MSBP</button>
+          </div>
+        </section>
+        <section class="switch-format-tools switch-byaml-tools" id="switchCafeTools" hidden>
+          <div class="switch-byaml-heading">
+            <strong>BFLYT pane editor</strong>
+            <span>Edit pane origins and transforms, txt1 text and text-box names, font sizing and spacing, colors, shadows, and alignment.</span>
+          </div>
+          <div class="switch-cafe-pane-inspector">
+            <label for="switchCafePaneSelect">Selected pane</label>
+            <select id="switchCafePaneSelect" aria-label="Selected BFLYT pane"></select>
+            <div id="switchCafePaneFields" class="switch-cafe-pane-fields"></div>
+            <button class="secondary-action" id="switchCafeApplyPane" type="button">Apply pane controls to JSON</button>
+          </div>
+          <textarea id="switchCafeJson" spellcheck="false" aria-label="BFLYT pane properties"></textarea>
+          <div class="switch-byaml-actions">
+            <small id="switchCafeInfo"></small>
+            <button class="primary" id="switchCafeDownload" type="button">Rebuild and download BFLYT</button>
+          </div>
+        </section>
+        <section class="switch-format-tools switch-byaml-tools" id="switchFlanTools" hidden>
+          <div class="switch-byaml-heading">
+            <strong>BFLAN animation editor</strong>
+            <span>Edit frame size, looping, and existing keyframes. Track counts, offsets, pane bindings, and unknown data stay fixed.</span>
+          </div>
+          <div class="switch-flan-inspector">
+            <label>Pane<select id="switchFlanPane"></select></label>
+            <label>Tag<select id="switchFlanTag"></select></label>
+            <label>Track<select id="switchFlanTrack"></select></label>
+            <label>Keyframe<select id="switchFlanKeyframe"></select></label>
+            <div class="switch-cafe-pane-fields">
+              <label>Frame size<input id="switchFlanFrameSize" type="number" min="0" max="65535" step="1"></label>
+              <label class="switch-cafe-check"><input id="switchFlanLoop" type="checkbox"> Loop animation</label>
+              <label>Frame<input id="switchFlanFrame" type="number" step="any"></label>
+              <label>Value<input id="switchFlanValue" type="number" step="any"></label>
+              <label>Hermite slope<input id="switchFlanSlope" type="number" step="any"></label>
+            </div>
+            <button class="secondary-action" id="switchFlanApplyControls" type="button" disabled>Apply controls to JSON</button>
+            <section class="switch-flan-plot" aria-label="Selected BFLAN track keyframe plot">
+              <canvas id="switchFlanPlot" width="900" height="260" aria-label="Selected track keyframe values over animation frames"></canvas>
+              <small id="switchFlanPlotInfo" role="status">Choose a track with a complete keyframe list to plot its stored values.</small>
+            </section>
+            <div class="switch-flan-frame-shift">
+              <label>Shift selected track by frames<input id="switchFlanFrameOffset" type="number" step="any" value="1"></label>
+              <button class="secondary-action" id="switchFlanShiftTrack" type="button" disabled>Shift every keyframe</button>
+            </div>
+          </div>
+          <textarea id="switchFlanJson" spellcheck="false" aria-label="BFLAN animation tracks"></textarea>
+          <div class="switch-byaml-actions">
+            <small id="switchFlanInfo"></small>
+            <button class="primary" id="switchFlanDownload" type="button">Rebuild and download BFLAN</button>
+          </div>
+        </section>
+        <section class="switch-format-tools switch-byaml-tools" id="switchFontTools" hidden>
+          <div class="switch-byaml-heading">
+            <strong>BFFNT metrics editor</strong>
+            <span>Edit font metrics, glyph advances, and existing character-to-glyph mappings. Table order and texture sheets stay fixed.</span>
+          </div>
+          <section class="switch-font-sample" aria-label="BFFNT sample text preview">
+            <label for="switchFontSampleText">Sample text<input id="switchFontSampleText" type="text" maxlength="512" value="Switch WebBox"></label>
+            <canvas id="switchFontSampleCanvas" width="960" height="240" aria-label="Rendered BFFNT sample text preview"></canvas>
+            <small id="switchFontSampleInfo" role="status">Wii U Cafe font sheets can be previewed here; unsupported sheet formats remain raw.</small>
+          </section>
+          <div class="switch-font-inspector">
+            <label>Glyph-width row<select id="switchFontGlyphSelect"></select></label>
+            <label>Font height<input id="switchFontHeight" type="number" min="0" max="255"></label>
+            <label>Font width<input id="switchFontWidth" type="number" min="0" max="255"></label>
+            <label>Ascent<input id="switchFontAscent" type="number" min="0" max="255"></label>
+            <label>Line feed<input id="switchFontLineFeed" type="number" min="0" max="65535"></label>
+            <label>Alternate glyph<input id="switchFontAlternate" type="number" min="0" max="65535"></label>
+            <label>Default left<input id="switchFontDefaultLeft" type="number" min="-128" max="127"></label>
+            <label>Default glyph width<input id="switchFontDefaultGlyph" type="number" min="0" max="255"></label>
+            <label>Default advance<input id="switchFontDefaultCharacter" type="number" min="0" max="255"></label>
+            <label>Glyph left<input id="switchFontGlyphLeft" type="number" min="-128" max="127"></label>
+            <label>Glyph width<input id="switchFontGlyphWidth" type="number" min="0" max="255"></label>
+            <label>Character advance<input id="switchFontGlyphAdvance" type="number" min="0" max="255"></label>
+            <button class="secondary-action" id="switchFontApplyControls" type="button" disabled>Apply font and glyph controls to JSON</button>
+          </div>
+          <div class="switch-font-map-inspector">
+            <label>Character-map row<input id="switchFontMapRow" type="number" min="0" step="1" value="0"></label>
+            <label>Glyph index<input id="switchFontMapGlyph" type="number" min="-1" max="65535" step="1"></label>
+            <button class="secondary-action" id="switchFontMapApply" type="button" disabled>Apply mapping safely</button>
+            <small id="switchFontMapLabel"></small>
+          </div>
+          <textarea id="switchFontJson" spellcheck="false" aria-label="BFFNT font metrics and glyph widths"></textarea>
+          <div class="switch-byaml-actions">
+            <small id="switchFontInfo"></small>
+            <button class="primary" id="switchFontDownload" type="button">Rebuild and download BFFNT</button>
+          </div>
+        </section>
+        <section class="switch-format-tools switch-mapbin-tools" id="switchMapbinTools" hidden>
+          <div class="switch-mapbin-heading">
+            <strong>MAPBIN scene editor</strong>
+            <span>Drag markers or set coordinates; Shift/Ctrl-click toggles a group. Focus the canvas: Ctrl+A selects all markers, Esc clears selection.</span>
+          </div>
+          <div class="switch-mapbin-layout">
+            <canvas id="switchMapbinCanvas" aria-label="MAPBIN positioned object canvas"></canvas>
+            <div class="switch-mapbin-controls">
+              <label for="switchMapbinNodeSelect">Scene object</label>
+              <select id="switchMapbinNodeSelect"></select>
+              <small id="switchMapbinSelectionInfo">Click a marker to select it; Shift/Ctrl-click to select a group.</small>
+              <div class="switch-mapbin-coordinates">
+                <label>X<input id="switchMapbinX" type="number" step="any"></label>
+                <label>Y<input id="switchMapbinY" type="number" step="any"></label>
+                <label>Z<input id="switchMapbinZ" type="number" step="any"></label>
+              </div>
+              <button class="secondary-action" id="switchMapbinApplyPosition" type="button">Apply coordinates</button>
+              <button class="secondary-action" id="switchMapbinDuplicate" type="button" disabled>Duplicate selected</button>
+              <button class="secondary-action" id="switchMapbinDelete" type="button" disabled>Delete selected</button>
+              <button class="primary" id="switchMapbinDownload" type="button">Download edited MAPBIN</button>
+              <small id="switchMapbinInfo">MAPBIN changes stay in this browser until you download them.</small>
+            </div>
+          </div>
+        </section>
+        <nav class="switch-editor-tabs" aria-label="Selected file views">
+          <button type="button" data-switch-tab="preview" aria-selected="true">Preview</button>
+          <button type="button" data-switch-tab="metadata" aria-selected="false">Metadata</button>
+        </nav>
+        <div class="switch-editor-content">
+          <section class="switch-preview-pane" id="switchPreviewPane" aria-label="File preview">
+            <div class="switch-preview-empty" id="switchPreviewEmpty">Select a file to inspect it.</div>
+            <img class="switch-preview-image" id="switchPreviewImage" alt="" hidden>
+            <div class="switch-audio-preview" id="switchAudioPreview" hidden>
+              <p id="switchAudioPreviewInfo"></p>
+              <button class="secondary-action" id="switchAudioDecode" type="button" hidden>Send to decoder and play</button>
+              <label id="switchAudioTrackLabel" hidden>Decoded track<select id="switchAudioTrack"></select></label>
+              <div class="switch-audio-downloads" id="switchAudioDownloads" hidden>
+                <button class="secondary-action" id="switchAudioDownloadTrack" type="button">Download selected WAV</button>
+                <button class="secondary-action" id="switchAudioDownloadAll" type="button">Download all WAVs as ZIP</button>
+              </div>
+              <audio id="switchAudioPlayer" controls preload="metadata" hidden></audio>
+            </div>
+            <pre class="switch-preview-text" id="switchPreviewText" hidden></pre>
+            <section class="switch-raw-hex-tools" id="switchRawHexTools" hidden aria-label="Bounded binary hex editor">
+              <div class="switch-mapbin-heading">
+                <strong>Hex editor</strong>
+                <span>Edit unknown or raw binary files in place without changing their byte length.</span>
+              </div>
+              <textarea id="switchRawHexInput" spellcheck="false" aria-label="Binary file hex bytes"></textarea>
+              <div class="switch-raw-hex-actions">
+                <small id="switchRawHexInfo"></small>
+                <button class="secondary-action" id="switchRawHexApply" type="button" disabled>Apply bytes to browser copy</button>
+              </div>
+            </section>
+            <div class="switch-message-list" id="switchMessageList" hidden></div>
+          </section>
+          <pre class="switch-metadata-pane" id="switchMetadataPane" hidden>No metadata is available yet.</pre>
+        </div>
+        <p class="switch-page-disclaimer">This browser implementation currently supports the listed formats and workflows. Unsupported editors, including the desktop model/material authoring tools, are not represented as complete.</p>
+      </section>
+    </section>
+  </main>
+  <script>/*__JSZIP_INLINE__*/</script>
+  <script type="module" src="./switch-toolbox-entry.js"></script>
+</body>
+</html>

@@ -1,5 +1,8 @@
-# WoollyTools — browser GFA workshop
-
+# WoollyTools — browser GFA workshop 
+---
+### NOTE: AI WAS USED IN TRANSALATION OF LIBRARIES OF SWITCH WEBBOX IF YOU DONT LIKE AI YOU DONT HAVE TO USE
+# thanks <3 :)
+---
 WoollyTools is a browser interface around the **same Rust `gfarch` library used by Tangle**. It compiles that Rust library to WebAssembly and replaces Tangle's command-line interface with a browser UI.
 
 It currently provides:

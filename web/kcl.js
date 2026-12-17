@@ -242,6 +242,9 @@ export function kclToObj(parsed) {
 
 /** Parse OBJ triangles. Groups/objects/materials named like Flag_0x1234, 0x1234 or 1234 set the collision flags. */
 export function objToKclTriangles(text, defaultFlags = 0) {
+  if (!Number.isInteger(defaultFlags) || defaultFlags < 0 || defaultFlags > 0xffff) {
+    throw new Error("Default collision flags must be 0–0xFFFF.");
+  }
   const positions = [];
   const triangles = [];
   let flags = defaultFlags;
@@ -264,7 +267,9 @@ export function objToKclTriangles(text, defaultFlags = 0) {
       flags = parseFlags(rest.join(" "));
     } else if (keyword === "f") {
       const indices = rest.map((item) => {
-        const value = Number.parseInt(item.split("/")[0], 10);
+        const vertexIndex = item.split("/")[0];
+        if (!/^[+-]?\d+$/.test(vertexIndex)) throw new Error(`Invalid OBJ face: ${line}`);
+        const value = Number(vertexIndex);
         const index = value < 0 ? positions.length + value : value - 1;
         if (!Number.isInteger(index) || index < 0 || index >= positions.length) throw new Error(`Invalid OBJ face: ${line}`);
         return index;
@@ -506,6 +511,7 @@ function writeModel(w, triangles, globalIndices, options) {
  * readKcl() result as `template` to keep its byte order, thickness and radius.
  */
 export function writeKcl(input, options = {}) {
+  if (!Array.isArray(input)) throw new TypeError("KCL input must be an array of triangles.");
   const template = options.template;
   const settings = {
     littleEndian: options.littleEndian ?? template?.little ?? false,
@@ -518,14 +524,20 @@ export function writeKcl(input, options = {}) {
     unknown: options.unknown ?? template?.header.unknown ?? 0,
     maxPrismsPerModel: Math.min(options.maxPrismsPerModel ?? MAX_PRISMS_PER_MODEL, MAX_PRISMS_PER_MODEL),
   };
+  for (const triangle of input) {
+    if (!Array.isArray(triangle?.vertices) || triangle.vertices.length !== 3 ||
+        triangle.vertices.some((vertex) => !Array.isArray(vertex) || vertex.length !== 3 || !vertex.every(Number.isFinite))) {
+      throw new Error("Every KCL triangle must contain three finite 3D vertices.");
+    }
+    if (!Number.isInteger(triangle.flags) || triangle.flags < 0 || triangle.flags > 0xffff) {
+      throw new Error("Collision flags must be 0–0xFFFF.");
+    }
+  }
   const triangles = input.filter((triangle) => {
     const [a, b, c] = triangle.vertices;
     return Math.hypot(...cross(sub(b, a), sub(c, a))) > 1e-9; // degenerate faces have no prism normal
   });
   if (!triangles.length) throw new Error("A KCL needs at least one non-degenerate triangle.");
-  for (const triangle of triangles) {
-    if (!Number.isInteger(triangle.flags) || triangle.flags < 0 || triangle.flags > 0xffff) throw new Error("Collision flags must be 0–0xFFFF.");
-  }
   const min = [0, 1, 2].map((axis) => Math.min(...triangles.flatMap((t) => t.vertices.map((v) => v[axis]))));
   const max = [0, 1, 2].map((axis) => Math.max(...triangles.flatMap((t) => t.vertices.map((v) => v[axis]))));
   const shift = max.map((value, axis) => Math.max(0, ceilLog2(Math.max(1, value - min[axis])) - 1));

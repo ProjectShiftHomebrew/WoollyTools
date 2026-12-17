@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#11131a" />
+    <title>YWW Browser Runtime Test | WoollyTools</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23191c27'/%3E%3Cpath d='M5 8l4 16 7-11 7 11 4-16' fill='none' stroke='%239aebc8' stroke-width='3'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="./debug.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="topbar">
+        <a class="back" href="/">← WoollyTools</a>
+        <span class="badge"><span class="dot"></span> Browser runtime test</span>
+      </header>
+
+      <section class="hero">
+        <p class="eyebrow">YOSHI’S WOOLLY WORLD · BASE GAME FIRST</p>
+        <h1>Yoshi’s Woolly World</h1>
+        <p class="intro">
+          Load the repaired non-BIN game build to start the browser runtime.
+          Game output appears here; the diagnostics below show CPU and renderer progress.
+        </p>
+        <div class="notice">
+          The browser runtime registers translated native C++ blocks when the
+          repaired game build is loaded; relocated blocks use the interpreter.
+          GX2/WebGL2 game compatibility is still being validated. Content and
+          meta files are indexed, with matching update files overriding base
+          assets. Local files stay in this tab; saved private ZIPs use
+          authenticated reads.
+        </div>
+      </section>
+
+      <section class="game-panel panel" aria-label="Yoshi’s Woolly World game output">
+        <div class="game-screen">
+          <canvas id="ywwCanvas" tabindex="0" aria-label="Yoshi’s Woolly World game screen"></canvas>
+          <div id="gameScreenStatus" class="game-screen-status">Load a game build to initialize the renderer.</div>
+        </div>
+        <p class="fineprint game-screen-help">Click the game screen to focus keyboard input. The console remains available below for boot and rendering diagnostics.</p>
+      </section>
+
+      <section class="grid">
+        <article class="panel load-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">STEP 1</p>
+            <h2>Load the game files</h2>
+            </div>
+            <span class="icon">↥</span>
+          </div>
+          <label class="dropzone" for="gameFolder">
+            <span class="upload-icon">↑</span>
+            <strong>Choose the generated folder</strong>
+            <small>Prefers the base pj023.rpx; records source files found beside it</small>
+          </label>
+          <input id="gameFolder" type="file" webkitdirectory directory multiple />
+          <label class="archive-select" for="gameArchive">Or choose a ZIP, 7z, or RAR archive</label>
+          <input id="gameArchive" type="file" accept=".zip,.7z,.rar" />
+          <label class="archive-select" for="rawAssetArchive">Optional raw game assets ZIP</label>
+          <input id="rawAssetArchive" type="file" accept=".zip" />
+          <p class="fineprint">Use a raw asset supplement if the game ZIP contains converted GFA/BFRES previews instead of the original files. It is merged locally and is not uploaded.</p>
+          <form id="archiveOptions">
+            <label class="field-label" for="archivePassword">Archive password, if encrypted</label>
+            <input id="archivePassword" type="password" autocomplete="off" placeholder="Optional" />
+          </form>
+          <p class="fineprint">ZIPs are read by ranges. Browser 7z/RAR decoding is limited to 256 MB; use an extracted folder or ZIP for larger archives.</p>
+          <div class="selection" id="selection">No folder selected</div>
+          <div class="selection" id="assetSummary">Content/meta not indexed yet</div>
+          <label class="recoverable-option"><input id="ignoreNoncriticalHle" type="checkbox" checked /> Continue past non-critical debug imports</label>
+          <button class="primary" id="loadButton" disabled>Load into WASM</button>
+          <p class="fineprint">Nothing is uploaded to WoollyTools or saved on the server.</p>
+        </article>
+
+        <article class="panel run-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">STEP 2</p>
+              <h2>Inspect CPU execution</h2>
+            </div>
+            <span class="icon">⌘</span>
+          </div>
+          <div class="runtime-state" id="runtimeState" data-state="idle">
+            <span class="state-dot"></span><span id="stateText">Waiting for a game folder</span>
+          </div>
+          <button class="primary" id="continuousButton" disabled>Run continuously</button>
+          <button class="secondary" id="pauseButton" disabled>Pause execution</button>
+          <label class="recovery-option" for="continueRecoverable">
+            <input id="continueRecoverable" type="checkbox" checked />
+            <span>
+              <strong>Continue after recoverable file errors</strong>
+              <small>Log unreadable or missing assets and let the game handle the failed read. Memory faults, missing required services, deadlocks, and WASM failures still stop execution.</small>
+            </span>
+          </label>
+          <p class="fineprint">No total instruction limit. Runs in this open tab until paused or a real runtime stop. Background tabs may be throttled by your browser. The game view waits for GX2 to produce its first frame.</p>
+          <details>
+            <summary>Advanced debugging</summary>
+            <label class="field-label" for="budget">Instructions in one manual step</label>
+            <select id="budget">
+              <option value="1000">1,000</option>
+              <option value="10000" selected>10,000</option>
+              <option value="100000">100,000</option>
+              <option value="1000000">1,000,000</option>
+            </select>
+            <button class="secondary" id="runButton" disabled>Run one CPU batch</button>
+          </details>
+          <button class="secondary" id="resetButton" disabled>Reset runtime</button>
+          <dl class="stats">
+            <div><dt>Entry point</dt><dd id="entryPoint">—</dd></div>
+            <div><dt>Current PC</dt><dd id="currentPc">—</dd></div>
+            <div><dt>Instructions</dt><dd id="instructionCount">0</dd></div>
+            <div><dt>Translated C++ shards</dt><dd id="cppShards">0</dd></div>
+            <div><dt>Native WASM blocks</dt><dd id="nativeBlocks">0</dd></div>
+            <div><dt>Startup stage</dt><dd id="startupPhase">Not loaded</dd></div>
+          </dl>
+        </article>
+      </section>
+
+      <section class="panel console-panel" aria-labelledby="consoleHeading">
+        <div class="console-heading">
+          <div>
+            <p class="eyebrow">LIVE DIAGNOSTICS</p>
+            <h2 id="consoleHeading">Console</h2>
+          </div>
+          <div class="console-actions">
+            <button class="small-button" id="copyLog">Copy</button>
+            <button class="small-button" id="downloadLog">Download log</button>
+            <button class="small-button" id="clearLog">Clear</button>
+          </div>
+        </div>
+        <pre id="consoleOutput" role="log" aria-live="polite" aria-relevant="additions"></pre>
+      </section>
+
+      <footer>
+        Debug output is generated by this tab’s WebAssembly runtime. A stopped
+        guest or missing system service is shown as an error; it is not reported
+        as a successful game boot.
+        <a href="./engine-source.zip">Runtime source and license</a>
+      </footer>
+    </main>
+    <dialog id="privateDialog" aria-labelledby="privateHeading">
+      <div class="private-heading">
+        <h2 id="privateHeading">Private ZIP library</h2>
+        <button class="small-button" id="privateClose" type="button">Close</button>
+      </div>
+      <form id="privateUnlockForm" hidden>
+        <label class="field-label" for="privatePassphrase">Private access phrase</label>
+        <input id="privatePassphrase" type="password" autocomplete="off" required />
+        <button class="primary" type="submit">Unlock library</button>
+      </form>
+      <p id="privateFeedback" class="fineprint" role="status"></p>
+      <div id="privateFiles"></div>
+      <button id="privateLock" class="secondary" type="button" hidden>Lock library</button>
+    </dialog>
+    <script type="module" src="./debug.js"></script>
+  </body>
+</html>

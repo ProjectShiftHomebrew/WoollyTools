@@ -4,6 +4,7 @@
 // Writers keep the original entry order and per-entry fields; new entries get the same defaults as Switch Toolbox.
 
 import { compressionById, nintendoLzDecompress } from "./compression.js";
+import { extractU8Archive, isU8Archive } from "./u8.js";
 
 const textDecoder = new TextDecoder("utf-8");
 const textEncoder = new TextEncoder();
@@ -29,6 +30,17 @@ class Reader {
     while (end < this.bytes.length && end - at < max && this.bytes[end]) end += 1;
     return textDecoder.decode(this.bytes.subarray(at, end));
   }
+}
+
+function boundedCString(reader, at, max, label) {
+  if (at < 0 || max < 1 || at > reader.bytes.length - max) {
+    throw new Error(`${label} points outside its string table.`);
+  }
+  const end = at + max;
+  let cursor = at;
+  while (cursor < end && reader.bytes[cursor] !== 0) cursor += 1;
+  if (cursor === end) throw new Error(`${label} is not terminated inside its string table.`);
+  return textDecoder.decode(reader.bytes.subarray(at, cursor));
 }
 
 class Writer {
@@ -236,38 +248,71 @@ function rarcHash(name) {
 }
 
 function readRarc(bytes) {
+  if (bytes.length < 0x40) throw new Error("The RARC header is truncated.");
   const little = ascii(bytes, 0, 4) === "CRAR";
   const r = new Reader(bytes, little);
   const headerSize = r.u32(8);
+  if (headerSize < 0x20 || headerSize > bytes.length - 0x20) {
+    throw new Error("The RARC header points outside the archive.");
+  }
   const info = headerSize;
   const dataStart = info + r.u32(12);
   const dirCount = r.u32(info);
   const dirOffset = info + r.u32(info + 4);
+  const nodeCount = r.u32(info + 8);
   const nodeOffset = info + r.u32(info + 12);
   const stringOffset = info + r.u32(info + 20);
+  const stringStart = info + r.u32(info + 20);
+  const stringLength = dataStart - stringStart;
+  const inBounds = (start, count, stride) => Number.isSafeInteger(start)
+    && Number.isSafeInteger(count) && start >= 0 && count >= 0
+    && start <= bytes.length && count <= Math.floor((bytes.length - start) / stride);
+  if (!inBounds(dirOffset, dirCount, 16) || !inBounds(nodeOffset, nodeCount, 20)
+    || !Number.isSafeInteger(dataStart) || dataStart < 0 || dataStart > bytes.length
+    || stringLength < 0 || stringStart > bytes.length) {
+    throw new Error("The RARC directory, node, or string table points outside the archive.");
+  }
   const unknown = r.u16(info + 26);
   // Byte 0x1A of the info block is the "file IDs match node indexes" flag.
   const syncIds = r.u8(info + 26);
+  const directoryMeta = Object.create(null);
   const dirs = Array.from({ length: dirCount }, (_, index) => {
     const at = dirOffset + index * 16;
-    return { type: ascii(bytes, at, 4), name: r.cstring(stringOffset + r.u32(at + 4)), count: r.u16(at + 10), first: r.u32(at + 12) };
+    const nameAt = stringOffset + r.u32(at + 4);
+    if (nameAt < stringStart || nameAt >= stringStart + stringLength) {
+      throw new Error(`RARC directory ${index} has a name outside the string table.`);
+    }
+    const name = r.cstring(nameAt, stringStart + stringLength - nameAt);
+    return { type: ascii(bytes, at, 4), name, count: r.u16(at + 10), first: r.u32(at + 12) };
   });
   const entries = [];
-  const meta = {};
+  const meta = Object.create(null);
   const emptyDirs = [];
   const seen = new Set();
+  const visitedNodes = new Set();
   const walk = (index, prefix, depth) => {
     if (depth > 64 || seen.has(index)) throw new Error("RARC directory table is cyclic.");
     seen.add(index);
     const dir = dirs[index];
     if (!dir) throw new Error("RARC references a missing directory.");
+    if (dir.first > nodeCount || dir.count > nodeCount - dir.first) {
+      throw new Error(`RARC directory ${index} points outside the node table.`);
+    }
+    if (prefix) directoryMeta[prefix.slice(0, -1)] = dir.type;
     let children = 0;
     for (let n = 0; n < dir.count; n += 1) {
       const at = nodeOffset + (dir.first + n) * 20;
+      const nodeIndex = dir.first + n;
+      if (visitedNodes.has(nodeIndex)) throw new Error(`RARC node ${nodeIndex} is referenced more than once.`);
+      visitedNodes.add(nodeIndex);
       const id = r.u16(at);
       const flags = little ? r.u8(at + 7) : r.u8(at + 4);
       const nameOffset = little ? r.u16(at + 4) : r.u16(at + 6);
-      const name = r.cstring(stringOffset + nameOffset);
+      const nameAt = stringOffset + nameOffset;
+      if (nameAt < stringStart || nameAt >= stringStart + stringLength) {
+        throw new Error(`RARC node ${dir.first + n} has a name outside the string table.`);
+      }
+      const name = r.cstring(nameAt, stringStart + stringLength - nameAt);
       if (name === "." || name === "..") continue;
       children += 1;
       const offset = r.u32(at + 8);
@@ -279,9 +324,12 @@ function readRarc(bytes) {
     if (!children && prefix) emptyDirs.push(prefix.slice(0, -1));
   };
   walk(0, "", 0);
+  if (seen.size !== dirs.length || visitedNodes.size !== nodeCount) {
+    throw new Error("RARC contains unreachable directory or node table entries; refusing to drop them.");
+  }
   return {
     entries,
-    state: { little, rootName: dirs[0]?.name || "root", rootType: dirs[0]?.type || "ROOT", unknown, syncIds, meta, emptyDirs, order: entries.map((entry) => entry.name) },
+    state: { little, rootName: dirs[0]?.name || "root", rootType: dirs[0]?.type || "ROOT", unknown, syncIds, meta, directoryMeta, emptyDirs, order: entries.map((entry) => entry.name) },
   };
 }
 
@@ -291,8 +339,14 @@ function writeRarc(entries, state) {
   const root = { name: state?.rootName || "root", type: state?.rootType || "ROOT", files: [], dirs: new Map() };
   const ensureDir = (parts) => {
     let dir = root;
+    const path = [];
     for (const part of parts) {
-      if (!dir.dirs.has(part)) dir.dirs.set(part, { name: part, type: part.toUpperCase().padEnd(4, " ").slice(0, 4), files: [], dirs: new Map(), parent: dir });
+      path.push(part);
+      if (!dir.dirs.has(part)) {
+        const key = path.join("/");
+        const type = state?.directoryMeta?.[key] || part.toUpperCase().padEnd(4, " ").slice(0, 4);
+        dir.dirs.set(part, { name: part, type, files: [], dirs: new Map(), parent: dir });
+      }
       dir = dir.dirs.get(part);
     }
     return dir;
@@ -320,12 +374,21 @@ function writeRarc(entries, state) {
   };
   addString("."); addString("..");
   for (const dir of dirs) { addString(dir.name); for (const file of dir.files) addString(file.base); }
+  if (stringSize > 0x10000 || [...stringOffsets.values()].some((offset) => offset > 0xffff)) {
+    throw new Error("RARC string table exceeds the format's 16-bit name-offset limit.");
+  }
 
   const w = new Writer(little);
   w.ascii(little ? "CRAR" : "RARC");
   w.u32(0); w.u32(0x20); w.u32(0); w.u32(0); w.u32(0); w.u32(0); w.u32(0);
   const info = w.length;
   const nodeTotal = dirs.reduce((total, dir) => total + dir.files.length + dir.dirs.size + 2, 0);
+  if (nodeTotal > 0xffff) throw new Error("RARC node table exceeds the format's 16-bit node-count limit.");
+  for (const dir of dirs) {
+    if (dir.files.length + dir.dirs.size + 2 > 0xffff) {
+      throw new Error(`RARC directory ${dir.name} has too many child nodes.`);
+    }
+  }
   w.u32(dirs.length); w.u32(0x20); w.u32(nodeTotal); w.u32(0); w.u32(0); w.u32(0);
   w.u16(nodeTotal);
   if (state?.unknown !== undefined) w.u16(state.unknown); else { w.u8(1); w.u8(0); }
@@ -356,10 +419,9 @@ function writeRarc(entries, state) {
       node(id, file.base, flags & ~2, 0, file.data.length);
       fileId += 1;
     }
-    for (const child of dir.dirs.values()) { node(0xffff, child.name, 0x02, child.index, 0x10); fileId += 1; }
+    for (const child of dir.dirs.values()) node(0xffff, child.name, 0x02, child.index, 0x10);
     node(0xffff, ".", 0x02, dir.index, 0x10);
     node(0xffff, "..", 0x02, dir.parent ? dir.parent.index : 0xffffffff, 0x10);
-    fileId += 2;
   }
   w.align(32);
   w.setU32(info + 20, w.length - info);
@@ -381,16 +443,27 @@ function writeRarc(entries, state) {
 
 // ---------------------------------------------------------------- DARC (3DS)
 function readDarc(bytes) {
+  if (bytes.length < 0x1c) throw new Error("The DARC header is truncated.");
   const little = bytes[4] === 0xff && bytes[5] === 0xfe;
   const r = new Reader(bytes, little);
   const tableOffset = r.u32(0x10);
   const dataOffset = r.u32(0x18);
+  if (tableOffset < 0x1c || tableOffset > bytes.length - 12
+    || dataOffset < tableOffset || dataOffset > bytes.length) {
+    throw new Error("The DARC table or data offset points outside the archive.");
+  }
   const nodeCount = r.u32(tableOffset + 8);
+  if (nodeCount < 1 || nodeCount > Math.floor((bytes.length - tableOffset) / 12)) {
+    throw new Error("The DARC node table is truncated or has an invalid node count.");
+  }
   const namesAt = tableOffset + nodeCount * 12;
   const readName = (offset) => {
-    let end = namesAt + offset;
-    while (end + 1 < bytes.length && (bytes[end] || bytes[end + 1])) end += 2;
-    return new TextDecoder(little ? "utf-16le" : "utf-16be").decode(bytes.subarray(namesAt + offset, end));
+    const start = namesAt + offset;
+    if (start < namesAt || start + 1 >= dataOffset) throw new Error("A DARC name points outside the string table.");
+    let end = start;
+    while (end + 1 < dataOffset && (bytes[end] || bytes[end + 1])) end += 2;
+    if (end + 1 >= dataOffset) throw new Error("A DARC name is not terminated inside the string table.");
+    return new TextDecoder(little ? "utf-16le" : "utf-16be").decode(bytes.subarray(start, end));
   };
   const entries = [];
   const meta = {};
@@ -402,12 +475,21 @@ function readDarc(bytes) {
     const name = readName(nameWord & 0xffffff);
     const prefix = stack.at(-1).path;
     if (nameWord >>> 24) {
+      const end = r.u32(at + 8);
+      if (end <= index || end > stack.at(-1).end) {
+        throw new Error(`DARC directory ${name} has an invalid end index.`);
+      }
       const path = name === "." ? prefix : `${prefix}${name}/`;
-      stack.push({ end: r.u32(at + 8), path });
+      stack.push({ end, path });
       continue;
     }
     const path = `${prefix}${name}`;
-    entries.push({ name: path, data: r.slice(r.u32(at + 4), r.u32(at + 8)) });
+    const offset = r.u32(at + 4);
+    const size = r.u32(at + 8);
+    if (offset < dataOffset || offset > bytes.length || size > bytes.length - offset) {
+      throw new Error(`DARC file ${path} points outside the archive data.`);
+    }
+    entries.push({ name: path, data: r.slice(offset, size) });
     meta[path] = { offset: r.u32(at + 4) };
   }
   const dot = nodeCount > 1 && (r.u32(tableOffset + 12) >>> 24) && readName(r.u32(tableOffset + 12) & 0xffffff) === ".";
@@ -460,6 +542,9 @@ function writeDarc(entries, state) {
     units.forEach((unit, k) => view.setUint16(k * 2, unit, little));
     nameParts.push(encoded);
     nameSize += encoded.length;
+  }
+  if (nameSize > 0x01000000 || nameOffsets.some((offset) => offset > 0x00ffffff)) {
+    throw new Error("DARC name table exceeds the format's 24-bit name-offset limit.");
   }
   const w = new Writer(little);
   w.ascii("darc"); w.u16(0xfeff); w.u16(0x1c); w.u32(state?.version ?? 0x01000000);
@@ -699,6 +784,147 @@ function writePkg(entries, state) {
   return w.result();
 }
 
+// ---------------------------------------------------------------- LZS (fixed-size record table; Switch Toolbox only reads it)
+function readLzs(bytes) {
+  const r = new Reader(bytes, false);
+  if (bytes.length < 64) throw new Error("The LZS header is truncated.");
+  const tableEnd = r.u32(4);
+  if (tableEnd < 64 || tableEnd > bytes.length || tableEnd % 64 !== 0) {
+    throw new Error("The LZS file table has an invalid size.");
+  }
+  const count = tableEnd / 64;
+  if (count > 100_000) throw new Error("The LZS entry count is implausible.");
+  const entries = [];
+  for (let at = 0; at < tableEnd; at += 64) {
+    const unknown = r.u16(at);
+    const unknown2 = r.u16(at + 2);
+    const offset = r.u32(at + 4);
+    const size = r.u32(at + 8);
+    const padding = r.u32(at + 12);
+    const name = boundedCString(r, at + 16, 48, `LZS entry ${entries.length} filename`);
+    if (!name || name === "." || name === ".." || /[\\/:\0]/.test(name)) {
+      throw new Error(`LZS entry ${entries.length} has an invalid filename.`);
+    }
+    if (offset < tableEnd || offset > bytes.length || size > bytes.length - offset) {
+      throw new Error(`LZS entry ${name} points outside the archive data.`);
+    }
+    entries.push({ name, data: r.slice(offset, size) });
+    void unknown; void unknown2; void padding;
+  }
+  return { entries, state: { order: entries.map((entry) => entry.name), readOnly: true } };
+}
+
+function detectLzs(bytes, name) {
+  if (extensionOf(name) !== ".lzs" || bytes.length < 64 || ascii(bytes, 0, 4) === "LzS\x01") return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tableEnd = view.getUint32(4, false);
+  if (tableEnd < 64 || tableEnd > bytes.length || tableEnd % 64 !== 0 || tableEnd / 64 > 100_000) return false;
+  for (let at = 0; at < tableEnd; at += 64) {
+    const offset = view.getUint32(at + 4, false);
+    const size = view.getUint32(at + 8, false);
+    if (offset < tableEnd || offset > bytes.length || size > bytes.length - offset) return false;
+    let end = at + 16;
+    while (end < at + 64 && bytes[end]) end += 1;
+    if (end === at + 16 || end === at + 64) return false;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------- BNR (Wii opening banner containing a U8 archive at 0x600)
+function readBnr(bytes) {
+  if (bytes.length < 0x600 + 0x20 || ascii(bytes, 64, 4) !== "IMET") {
+    throw new Error("The Wii banner IMET header is missing or truncated.");
+  }
+  const payload = bytes.subarray(0x600);
+  if (!isU8Archive(payload) && payload[0] !== 0x10 && payload[0] !== 0x11) {
+    throw new Error("The Wii banner does not contain a supported U8/LZ-wrapped U8 archive.");
+  }
+  const parsed = extractU8Archive(payload);
+  return {
+    entries: parsed.entries,
+    state: { compression: parsed.compression || "", order: parsed.entries.map((entry) => entry.name), readOnly: true },
+  };
+}
+
+// ---------------------------------------------------------------- MKAGPDX PAC (little-endian "pack"; read-only in Switch Toolbox)
+function readMkagpdxPac(bytes) {
+  const r = new Reader(bytes, true);
+  if (bytes.length < 20) throw new Error("The MKAGPDX PAC header is truncated.");
+  const count = r.u32(4);
+  const stringPoolOffset = r.u32(8);
+  const alignment = r.u32(12);
+  if (count > 100_000 || count > Math.floor((bytes.length - 20) / 16)) {
+    throw new Error("The MKAGPDX PAC file table is truncated or implausibly large.");
+  }
+  if (!alignment || (alignment & (alignment - 1)) !== 0 || alignment > 0x10000) {
+    throw new Error("The MKAGPDX PAC data alignment is invalid.");
+  }
+  const dataStart = Math.ceil((20 + count * 16) / alignment) * alignment;
+  if (dataStart > bytes.length || stringPoolOffset > bytes.length - dataStart) {
+    throw new Error("The MKAGPDX PAC string pool points outside the archive.");
+  }
+  const poolStart = dataStart + stringPoolOffset;
+  const entries = Array.from({ length: count }, (_, index) => {
+    const at = 20 + index * 16;
+    const nameOffset = r.u32(at + 4);
+    const offset = r.u32(at + 8);
+    const size = r.u32(at + 12);
+    if (nameOffset >= bytes.length - poolStart) {
+      throw new Error(`MKAGPDX PAC entry ${index} has a name outside the string pool.`);
+    }
+    const name = boundedCString(r, poolStart + nameOffset, bytes.length - poolStart - nameOffset,
+      `MKAGPDX PAC entry ${index} name`);
+    if (!name || name === "." || name === "..") throw new Error(`MKAGPDX PAC entry ${index} has an invalid name.`);
+    if (offset > bytes.length - dataStart || size > bytes.length - dataStart - offset) {
+      throw new Error(`MKAGPDX PAC entry ${name} points outside the archive data.`);
+    }
+    return { name, data: r.slice(dataStart + offset, size) };
+  });
+  return { entries, state: { alignment, stringPoolOffset, order: entries.map((entry) => entry.name), readOnly: true } };
+}
+
+// ---------------------------------------------------------------- PKZ/DAT (Platinum Games; Toolbox exposes files read-only)
+function readPkz(bytes) {
+  const r = new Reader(bytes, false);
+  if (bytes.length < 32) throw new Error("The Platinum PKZ header is truncated.");
+  const declaredSize = Number(r.u64(8));
+  const count = r.u32(16);
+  const tableOffset = r.u32(20);
+  const stringTableSize = Number(r.u64(24));
+  if (declaredSize && (declaredSize < 32 || declaredSize > bytes.length)) {
+    throw new Error("The Platinum PKZ declared file size is invalid.");
+  }
+  if (count > 100_000 || tableOffset > bytes.length || count > Math.floor((bytes.length - tableOffset) / 32)) {
+    throw new Error("The Platinum PKZ file table is truncated or implausibly large.");
+  }
+  const stringsAt = tableOffset + count * 32;
+  if (!Number.isSafeInteger(stringTableSize) || stringTableSize > bytes.length - stringsAt) {
+    throw new Error("The Platinum PKZ string table points outside the archive.");
+  }
+  const entries = Array.from({ length: count }, (_, index) => {
+    const at = tableOffset + index * 32;
+    const nameOffset = Number(r.u64(at));
+    const size = Number(r.u64(at + 8));
+    const offset = Number(r.u64(at + 16));
+    const packedSize = Number(r.u64(at + 24));
+    if (![nameOffset, size, offset, packedSize].every(Number.isSafeInteger)) {
+      throw new Error(`Platinum PKZ entry ${index} uses an unsupported 64-bit value.`);
+    }
+    if (nameOffset >= stringTableSize) throw new Error(`Platinum PKZ entry ${index} has a name outside the string table.`);
+    const name = boundedCString(r, stringsAt + nameOffset, stringTableSize - nameOffset,
+      `Platinum PKZ entry ${index} name`);
+    if (!name || name === "." || name === "..") throw new Error(`Platinum PKZ entry ${index} has an invalid name.`);
+    if (offset > bytes.length || packedSize > bytes.length - offset) {
+      throw new Error(`Platinum PKZ entry ${name} points outside the archive data.`);
+    }
+    const packed = r.slice(offset, packedSize);
+    const data = packedSize === size ? packed : compressionById("zstd").decompress(packed, name).data;
+    if (data.length !== size) throw new Error(`Platinum PKZ entry ${name} expanded to an unexpected size.`);
+    return { name, data };
+  });
+  return { entries, state: { order: entries.map((entry) => entry.name), readOnly: true } };
+}
+
 // ---------------------------------------------------------------- read-only formats (Switch Toolbox cannot save these either)
 function readLzarc(bytes) {
   const r = new Reader(bytes, false);
@@ -784,6 +1010,10 @@ export const EXTRA_ARCHIVE_FORMATS = [
   { id: "wta", label: "WTA texture archive", detect: (b) => ascii(b, 0, 3) === "WTA", read: readWta },
   { id: "vibs", label: "VIBS (HD rumble bundle)", detect: (b, name) => extensionOf(name) === ".vibs", read: readVibs, write: writeVibs },
   { id: "pkg", label: "PKG (Metroid Dread)", detect: (b, name) => extensionOf(name) === ".pkg", read: readPkg, write: writePkg },
+  { id: "lzs-archive", label: "LZS file-table archive (read-only)", detect: detectLzs, read: readLzs },
+  { id: "bnr", label: "BNR (Wii banner U8 contents; read-only)", detect: (b) => b.length >= 68 && ascii(b, 64, 4) === "IMET", read: readBnr },
+  { id: "pac-mkagpdx", label: "PAC (Mario Kart Arcade GP DX; read-only)", detect: (b) => ascii(b, 0, 4) === "pack", read: readMkagpdxPac },
+  { id: "pkz", label: "PKZ/DAT (Platinum Games; read-only)", detect: (b) => ascii(b, 0, 3) === "pkz", read: readPkz },
   { id: "lzarc", label: "LZARC archive", detect: (b, name) => extensionOf(name) === ".lzarc", read: readLzarc },
 ];
 

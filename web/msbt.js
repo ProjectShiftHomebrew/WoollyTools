@@ -27,6 +27,210 @@ function decodeMessage(bytes, encoding, littleEndian) {
   return text.replace(/\u0000+$/g, "");
 }
 
+function decodeMessageControlSegments(bytes, encoding, littleEndian) {
+  const unitSize = encoding === 0 ? 1 : 2;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const readUnit = (offset) => unitSize === 1
+    ? bytes[offset]
+    : view.getUint16(offset, littleEndian);
+  const tokens = [];
+  const parts = [];
+  let textStart = 0;
+  let offset = 0;
+
+  while (offset + unitSize <= bytes.length) {
+    const marker = readUnit(offset);
+    if (marker === 0x000f) return { editable: false, tokens: [] };
+    if (marker !== 0x000e) {
+      offset += unitSize;
+      continue;
+    }
+
+    const headerSize = unitSize + 6;
+    if (offset + headerSize > bytes.length) return { editable: false, tokens: [] };
+    const payloadLength = view.getUint16(offset + unitSize + 4, littleEndian);
+    const tokenLength = headerSize + payloadLength;
+    if (unitSize === 2 && payloadLength % 2 !== 0) return { editable: false, tokens: [] };
+    if (offset + tokenLength > bytes.length) return { editable: false, tokens: [] };
+
+    if (offset > textStart) {
+      parts.push(decodeMessage(bytes.subarray(textStart, offset), encoding, littleEndian));
+    }
+    const tokenBytes = bytes.slice(offset, offset + tokenLength);
+    const tokenHex = hex(tokenBytes);
+    tokens.push({ rawHex: tokenHex });
+    parts.push(`⟦MSBT:${tokenHex}⟧`);
+    offset += tokenLength;
+    textStart = offset;
+  }
+
+  if (!tokens.length) return null;
+  if (textStart < bytes.length) {
+    parts.push(decodeMessage(bytes.subarray(textStart), encoding, littleEndian));
+  }
+  return { editable: true, tokens, text: parts.join("") };
+}
+
+function msbtLabelHash(bytes) {
+  let hash = 0;
+  for (const byte of bytes) hash = (Math.imul(hash, 0x492) + byte) >>> 0;
+  return hash;
+}
+
+function readMsbtLabels(bytes, labelSection, textCount, readU32) {
+  const labelsByIndex = new Map();
+  if (!labelSection) return { labelsByIndex, labelGroups: null };
+  if (labelSection.size < 4) throw new Error("The MSBT label section is incomplete.");
+  const groupCount = readU32(labelSection.bodyStart);
+  if (groupCount > 65_536) throw new Error("The MSBT declares too many label groups.");
+  const tableLength = 4 + groupCount * 8;
+  requireRange(bytes, labelSection.bodyStart, tableLength, "label group table");
+  const groups = [];
+  const ranges = [];
+  for (let groupIndex = 0; groupIndex < groupCount; groupIndex += 1) {
+    const tableOffset = labelSection.bodyStart + 4 + groupIndex * 8;
+    const labelCount = readU32(tableOffset);
+    const relativeOffset = readU32(tableOffset + 4);
+    if (labelCount > 1_000_000) throw new Error("The MSBT declares too many labels.");
+    const group = { labelCount, relativeOffset, entries: [], start: null, end: null };
+    if (labelCount) {
+      let position = labelSection.bodyStart + relativeOffset;
+      group.start = position - labelSection.bodyStart;
+      for (let item = 0; item < labelCount; item += 1) {
+        requireRange(bytes, position, 1, "label");
+        const nameLength = bytes[position];
+        position += 1;
+        requireRange(bytes, position, nameLength + 4, "label");
+        let name;
+        try {
+          name = new TextDecoder("utf-8", { fatal: true })
+            .decode(bytes.subarray(position, position + nameLength));
+        } catch {
+          throw new Error("The MSBT contains a label that is not valid UTF-8.");
+        }
+        const nameBytes = bytes.slice(position, position + nameLength);
+        position += nameLength;
+        const messageIndex = readU32(position);
+        position += 4;
+        const entry = { name, nameBytes, messageIndex, validMessageIndex: messageIndex < textCount };
+        group.entries.push(entry);
+        if (messageIndex < textCount) {
+          const names = labelsByIndex.get(messageIndex) || [];
+          names.push(name);
+          labelsByIndex.set(messageIndex, names);
+        }
+      }
+      group.end = position - labelSection.bodyStart;
+      if (position > labelSection.bodyEnd) {
+        throw new Error("The MSBT label records exceed the LBL1 section.");
+      }
+      if (group.start < tableLength) {
+        throw new Error("The MSBT label records overlap their group table.");
+      }
+      ranges.push({ start: group.start, end: group.end, groupIndex });
+    }
+    groups.push(group);
+  }
+  ranges.sort((left, right) => left.start - right.start);
+  for (let index = 1; index < ranges.length; index += 1) {
+    if (ranges[index].start < ranges[index - 1].end) {
+      throw new Error("The MSBT label groups have overlapping records.");
+    }
+  }
+  return {
+    labelsByIndex,
+    labelGroups: { groupCount, tableLength, groups, ranges },
+  };
+}
+
+function encodeMsbtLabelBody(bytes, labelSection, labelGroups, renamedLabels, writeU32) {
+  const { groupCount, tableLength, groups, ranges } = labelGroups;
+  const outputGroups = Array.from({ length: groupCount }, () => []);
+  const labelsSeen = new Set();
+  const labelOrdinals = new Map();
+  for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+    for (const entry of groups[groupIndex].entries) {
+      let name = entry.name;
+      if (renamedLabels.has(entry.messageIndex)) {
+        const ordinal = labelOrdinals.get(entry.messageIndex) || 0;
+        name = renamedLabels.get(entry.messageIndex)[ordinal];
+        labelOrdinals.set(entry.messageIndex, ordinal + 1);
+      }
+      if (labelsSeen.has(name)) throw new Error(`MSBT label "${name}" is used more than once.`);
+      labelsSeen.add(name);
+      const encodedName = new TextEncoder().encode(name);
+      if (!name || encodedName.length > 255 || /[\u0000-\u001f\u007f]/.test(name) ||
+          new TextDecoder("utf-8", { fatal: true }).decode(encodedName) !== name) {
+        throw new Error("MSBT labels must be valid UTF-8 text of 1–255 bytes without control characters.");
+      }
+      const targetGroup = entry.validMessageIndex && groupCount
+        ? msbtLabelHash(encodedName) % groupCount
+        : groupIndex;
+      const record = new Uint8Array(1 + encodedName.length + 4);
+      record[0] = encodedName.length;
+      record.set(encodedName, 1);
+      writeU32(record, 1 + encodedName.length, entry.messageIndex);
+      outputGroups[targetGroup].push(record);
+    }
+  }
+  for (const [messageIndex, names] of renamedLabels) {
+    const expected = groups.reduce((sum, group) =>
+      sum + group.entries.filter((entry) => entry.messageIndex === messageIndex).length, 0);
+    if (names.length !== expected) {
+      throw new Error(`MSBT message ${messageIndex} must keep the same number of labels.`);
+    }
+  }
+
+  const originalBodyStart = labelSection.bodyStart;
+  const originalBodyEnd = labelSection.bodyEnd;
+  const table = new Uint8Array(tableLength);
+  writeU32(table, 0, groupCount);
+  for (let index = 0; index < groupCount; index += 1) {
+    writeU32(table, 4 + index * 8, outputGroups[index].length);
+    writeU32(table, 8 + index * 8, groups[index].relativeOffset);
+  }
+
+  const chunks = [table];
+  let outputOffset = tableLength;
+  let sourceOffset = tableLength;
+  const writtenGroups = new Set();
+  const appendGroup = (groupIndex) => {
+    const records = outputGroups[groupIndex];
+    if (!records.length) return;
+    writeU32(table, 4 + groupIndex * 8, records.length);
+    writeU32(table, 8 + groupIndex * 8, outputOffset);
+    for (const record of records) {
+      chunks.push(record);
+      outputOffset += record.length;
+    }
+    writtenGroups.add(groupIndex);
+  };
+  for (const range of ranges) {
+    if (range.start > sourceOffset) {
+      const opaque = bytes.slice(originalBodyStart + sourceOffset, originalBodyStart + range.start);
+      chunks.push(opaque);
+      outputOffset += opaque.length;
+    }
+    appendGroup(range.groupIndex);
+    sourceOffset = range.end;
+  }
+  if (sourceOffset < labelSection.size) {
+    const opaque = bytes.slice(originalBodyStart + sourceOffset, originalBodyEnd);
+    chunks.push(opaque);
+    outputOffset += opaque.length;
+  }
+  for (let groupIndex = 0; groupIndex < groupCount; groupIndex += 1) {
+    if (!writtenGroups.has(groupIndex)) appendGroup(groupIndex);
+  }
+  const body = new Uint8Array(outputOffset);
+  let cursor = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, cursor);
+    cursor += chunk.length;
+  }
+  return body;
+}
+
 /**
  * Reads MSBT message sections without changing the source bytes. rawHex is
  * included for messages with control markers so tagged text is not silently
@@ -93,38 +297,8 @@ export function decodeMsbt(input) {
   const offsetsStart = textSection.bodyStart + 4;
   requireRange(bytes, offsetsStart, textCount * 4, "message offset table");
   const offsets = Array.from({ length: textCount }, (_, index) => readU32(offsetsStart + index * 4));
-  const labelsByIndex = new Map();
   const labelSection = sections.get("LBL1");
-
-  if (labelSection) {
-    if (labelSection.size < 4) throw new Error("The MSBT label section is incomplete.");
-    const groupCount = readU32(labelSection.bodyStart);
-    if (groupCount > 65_536) throw new Error("The MSBT declares too many label groups.");
-    const groupTable = labelSection.bodyStart + 4;
-    requireRange(bytes, groupTable, groupCount * 8, "label group table");
-    for (let groupIndex = 0; groupIndex < groupCount; groupIndex += 1) {
-      const tableOffset = groupTable + groupIndex * 8;
-      const labelCount = readU32(tableOffset);
-      const relativeOffset = readU32(tableOffset + 4);
-      if (labelCount > 1_000_000) throw new Error("The MSBT declares too many labels.");
-      let position = labelSection.bodyStart + relativeOffset;
-      for (let item = 0; item < labelCount; item += 1) {
-        requireRange(bytes, position, 1, "label");
-        const nameLength = bytes[position];
-        position += 1;
-        requireRange(bytes, position, nameLength + 4, "label");
-        const name = decoder.decode(bytes.subarray(position, position + nameLength));
-        position += nameLength;
-        const messageIndex = readU32(position);
-        position += 4;
-        if (messageIndex < textCount) {
-          const names = labelsByIndex.get(messageIndex) || [];
-          names.push(name);
-          labelsByIndex.set(messageIndex, names);
-        }
-      }
-    }
-  }
+  const { labelsByIndex } = readMsbtLabels(bytes, labelSection, textCount, readU32);
 
   const idsByIndex = new Map();
   const idSection = sections.get("NLI1");
@@ -148,7 +322,8 @@ export function decodeMsbt(input) {
     const end = textSection.bodyStart + relativeEnd;
     requireRange(bytes, start, end - start, `message ${index}`);
     const raw = bytes.subarray(start, end);
-    const text = decodeMessage(raw, encoding, littleEndian);
+    const controlSegments = decodeMessageControlSegments(raw, encoding, littleEndian);
+    const text = controlSegments?.editable ? controlSegments.text : decodeMessage(raw, encoding, littleEndian);
     const hasControlMarkers = /[\u000e\u000f]/.test(text);
     const labels = labelsByIndex.get(index) || [];
     return {
@@ -156,7 +331,14 @@ export function decodeMsbt(input) {
       ...(labels.length ? { labels } : {}),
       ...(idsByIndex.has(index) ? { messageId: idsByIndex.get(index) } : {}),
       text,
-      ...(hasControlMarkers ? { rawHex: hex(raw), note: "rawHex preserves embedded MSBT control-code bytes" } : {}),
+      ...(hasControlMarkers || controlSegments ? {
+        rawHex: hex(raw),
+        controlTokens: controlSegments?.tokens || [],
+        controlTokensEditable: controlSegments?.editable === true,
+        note: controlSegments?.editable
+          ? "Control tokens are shown as ⟦MSBT:hex⟧ placeholders; preserve them unchanged when editing surrounding text."
+          : "rawHex preserves embedded MSBT control-code bytes; this token sequence is read-only.",
+      } : {}),
     };
   });
 
@@ -351,6 +533,11 @@ export function encodeMsbtMessages(input, editedMessages) {
   if (!textSection) throw new Error("MSBT has no TXT2 or TXTW section to rebuild.");
   const idSectionIndex = sections.findIndex((section) => section.signature === "NLI1");
   const idSection = idSectionIndex >= 0 ? sections[idSectionIndex] : null;
+  const labelSectionIndex = sections.findIndex((section) => section.signature === "LBL1");
+  const labelSection = labelSectionIndex >= 0 ? sections[labelSectionIndex] : null;
+  const labelGroups = labelSection
+    ? readMsbtLabels(bytes, labelSection, originalCount, readU32).labelGroups
+    : null;
   const count = readU32(textSection.bodyStart);
   const offsetsStart = textSection.bodyStart + 4;
   requireRange(bytes, offsetsStart, count * 4, "message offset table");
@@ -378,20 +565,60 @@ export function encodeMsbtMessages(input, editedMessages) {
     }
     return encoded;
   };
+  const encodeTextWithControlTokens = (text, index, original) => {
+    const expectedTokens = original.controlTokens.map((token) => token.rawHex);
+    const pattern = /⟦MSBT:([0-9a-fA-F]+)⟧/g;
+    const outputParts = [];
+    let previous = 0;
+    let tokenIndex = 0;
+    let match;
+    while ((match = pattern.exec(text))) {
+      const tokenHex = match[1].toLowerCase();
+      if (expectedTokens[tokenIndex] !== tokenHex) {
+        throw new Error(`MSBT message ${index} control tokens must remain present and in their original order.`);
+      }
+      const textBytes = encodeText(text.slice(previous, match.index), index);
+      outputParts.push(textBytes.slice(0, textBytes.length - (decoded.textEncoding === "UTF-8" ? 1 : 2)));
+      outputParts.push(Uint8Array.from(tokenHex.match(/../g), (pair) => Number.parseInt(pair, 16)));
+      tokenIndex += 1;
+      previous = pattern.lastIndex;
+    }
+    if (text.includes("⟦MSBT:") && tokenIndex !== (text.match(/⟦MSBT:/g) || []).length) {
+      throw new Error(`MSBT message ${index} contains an invalid control-token placeholder.`);
+    }
+    if (tokenIndex !== expectedTokens.length) {
+      throw new Error(`MSBT message ${index} control tokens must remain present and in their original order.`);
+    }
+    const finalText = encodeText(text.slice(previous), index);
+    outputParts.push(finalText);
+    const totalLength = outputParts.reduce((sum, part) => sum + part.length, 0);
+    const result = new Uint8Array(totalLength);
+    let cursor = 0;
+    for (const part of outputParts) {
+      result.set(part, cursor);
+      cursor += part.length;
+    }
+    return result;
+  };
   const usedMessageIds = new Set(decoded.messages.flatMap((message) =>
     message.messageId === undefined ? [] : [message.messageId]));
   const appendedIds = [];
+  const renamedLabels = new Map();
+  let hasLabelChanges = false;
   const encodedMessages = messages.map((message, index) => {
     if (!message || message.index !== index || typeof message.text !== "string") {
       throw new Error(`MSBT message ${index} is missing, reordered, or has invalid text.`);
     }
-    const allowed = new Set(["index", "labels", "messageId", "text", "rawHex", "note"]);
+    const allowed = new Set([
+      "index", "labels", "messageId", "text", "rawHex", "controlTokens", "controlTokensEditable", "note",
+    ]);
     if (Object.keys(message).some((key) => !allowed.has(key))) {
       throw new Error(`MSBT message ${index} contains unsupported fields.`);
     }
     if (index >= originalCount) {
       if ((Object.hasOwn(message, "labels") && (!Array.isArray(message.labels) || message.labels.length)) ||
-          Object.hasOwn(message, "rawHex") || Object.hasOwn(message, "note")) {
+          Object.hasOwn(message, "rawHex") || Object.hasOwn(message, "controlTokens") ||
+          Object.hasOwn(message, "controlTokensEditable") || Object.hasOwn(message, "note")) {
         throw new Error(`New MSBT message ${index} must be an unlabeled plain-text entry with no control-code metadata.`);
       }
       if (Object.hasOwn(message, "messageId")) {
@@ -407,9 +634,23 @@ export function encodeMsbtMessages(input, editedMessages) {
       return encodeText(message.text, index);
     }
     const original = decoded.messages[index];
-    if (JSON.stringify(message.labels || []) !== JSON.stringify(original.labels || []) ||
-        message.messageId !== original.messageId ||
+    const originalLabels = original.labels || [];
+    const labels = message.labels === undefined ? originalLabels : message.labels;
+    if (!Array.isArray(labels) || labels.length !== originalLabels.length ||
+        labels.some((label) => typeof label !== "string")) {
+      throw new Error(`MSBT message ${index} must keep the same number of existing labels and use text labels.`);
+    }
+    if (labels.some((label, labelIndex) => label !== originalLabels[labelIndex])) {
+      if (!labelGroups) {
+        throw new Error(`MSBT message ${index} has no editable LBL1 label records.`);
+      }
+      renamedLabels.set(index, labels);
+      hasLabelChanges = true;
+    }
+    if (message.messageId !== original.messageId ||
         message.rawHex !== original.rawHex ||
+        JSON.stringify(message.controlTokens || []) !== JSON.stringify(original.controlTokens || []) ||
+        message.controlTokensEditable !== original.controlTokensEditable ||
         message.note !== original.note) {
       throw new Error(`MSBT message ${index} metadata and control-code bytes must remain unchanged.`);
     }
@@ -424,7 +665,8 @@ export function encodeMsbtMessages(input, editedMessages) {
     );
     if (message.text === original.text) return new Uint8Array(sourceBytes);
     if (original.rawHex) {
-      throw new Error(`MSBT message ${index} contains control codes; its text is read-only to preserve them.`);
+      if (original.controlTokensEditable) return encodeTextWithControlTokens(message.text, index, original);
+      throw new Error(`MSBT message ${index} contains control codes that cannot be safely parsed; its text is read-only.`);
     }
     return encodeText(message.text, index);
   });
@@ -459,6 +701,9 @@ export function encodeMsbtMessages(input, editedMessages) {
     });
     idBody.set(trailingBytes, 4 + (idCount + appendedIds.length) * 8);
   }
+  const labelBody = hasLabelChanges
+    ? encodeMsbtLabelBody(bytes, labelSection, labelGroups, renamedLabels, writeU32)
+    : null;
 
   const chunks = [bytes.slice(0, 32)];
   const replaceSection = (section, body) => {
@@ -468,10 +713,19 @@ export function encodeMsbtMessages(input, editedMessages) {
     new DataView(replacement.buffer).setUint32(4, body.length, littleEndian);
     replacement.set(body, 16);
     replacement.fill(0xab, 16 + body.length);
+    const originalPadding = bytes.subarray(section.bodyEnd, section.end);
+    replacement.set(
+      originalPadding.subarray(0, Math.max(0, sectionLength - 16 - body.length)),
+      16 + body.length,
+    );
     return replacement;
   };
   for (let index = 0; index < sections.length; index += 1) {
     const section = sections[index];
+    if (labelBody && index === labelSectionIndex) {
+      chunks.push(replaceSection(section, labelBody));
+      continue;
+    }
     if (index !== textSectionIndex) {
       if (idBody && index === idSectionIndex) {
         chunks.push(replaceSection(section, idBody));

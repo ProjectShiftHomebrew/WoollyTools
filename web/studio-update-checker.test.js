@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { fetchVerifiedStudioUpdate } from "./studio-update-checker.js";
+import {
+  fetchVerifiedStudioUpdate,
+  fetchVerifiedStudioUpdateFromAny,
+  getUpdateManifestUrls,
+  UPDATE_MANIFEST_URLS,
+} from "./studio-update-checker.js";
 
 const manifestUrl = "https://updates.example.test/woollytools/manifest.json";
 const updateUrl = "https://updates.example.test/woollytools/WoollyTools-Studio.html";
@@ -47,4 +52,48 @@ test("non-HTTPS update files are rejected even with an HTTPS manifest", async ()
     fetchVerifiedStudioUpdate(manifestUrl, async () => new Response(JSON.stringify(manifest))),
     /file URL must use HTTPS/,
   );
+});
+
+test("all configured addresses are tried in order until a valid manifest is found", async () => {
+  assert.deepEqual(UPDATE_MANIFEST_URLS, [
+    "https://woollytools.projectshift.work/update-checker/",
+    "https://woollytools.replit.app/update-checker/",
+    "https://woolytools.projectshift.work/update-checker/",
+  ]);
+  const manifest = { version: "test-version", url: updateUrl, sha256 };
+  const requests = [];
+  const result = await fetchVerifiedStudioUpdateFromAny(UPDATE_MANIFEST_URLS, async (url) => {
+    requests.push(url.href);
+    if (url.href === UPDATE_MANIFEST_URLS[0]) return new Response("<!doctype html>", {
+      headers: { "content-type": "text/html" },
+    });
+    if (url.href === UPDATE_MANIFEST_URLS[1]) return new Response(JSON.stringify(manifest));
+    if (url.href === updateUrl) return new Response(bytes);
+    throw new Error(`Unexpected update request: ${url.href}`);
+  });
+  assert.equal(result.version, "test-version");
+  assert.deepEqual(requests, [UPDATE_MANIFEST_URLS[0], UPDATE_MANIFEST_URLS[1], updateUrl]);
+});
+
+test("a hosted preview checks its own manifest before production aliases", () => {
+  assert.deepEqual(getUpdateManifestUrls("https://preview.example.test/workspace/"), [
+    "https://preview.example.test/update-checker/",
+    ...UPDATE_MANIFEST_URLS,
+  ]);
+  assert.deepEqual(
+    getUpdateManifestUrls("file:///downloads/WoollyTools-Studio.html"),
+    UPDATE_MANIFEST_URLS,
+  );
+});
+
+test("all update addresses failing reports that none supplied a valid manifest", async () => {
+  const requests = [];
+  await assert.rejects(
+    fetchVerifiedStudioUpdateFromAny(UPDATE_MANIFEST_URLS, async (url) => {
+      requests.push(url.href);
+      throw new Error("host unavailable");
+    }),
+    /No valid update manifest was available at any configured address/,
+  );
+  assert.deepEqual(requests, UPDATE_MANIFEST_URLS);
 });

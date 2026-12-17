@@ -1,33 +1,4 @@
 const encoder = new TextEncoder();
-const MOD_DATABASE = "woollytools-yww-mods";
-const MOD_DATABASE_VERSION = 1;
-const MOD_STORE = "mods";
-
-function openModDatabase(indexedDb = globalThis.indexedDB) {
-  if (!indexedDb) {
-    return Promise.reject(new Error("This browser does not provide IndexedDB."));
-  }
-  return new Promise((resolve, reject) => {
-    const request = indexedDb.open(MOD_DATABASE, MOD_DATABASE_VERSION);
-    request.onupgradeneeded = () => {
-      const database = request.result;
-      if (!database.objectStoreNames.contains(MOD_STORE)) {
-        database.createObjectStore(MOD_STORE, { keyPath: "id" });
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error("Could not open the local mod store."));
-    request.onblocked = () => reject(new Error("The local mod store is blocked by another open tab."));
-  });
-}
-
-function transactionDone(transaction) {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(transaction.error || new Error("The local mod transaction failed."));
-    transaction.onabort = () => reject(transaction.error || new Error("The local mod transaction was aborted."));
-  });
-}
 
 /**
  * Converts a game-relative path into a safe, stable lookup key.
@@ -86,7 +57,7 @@ function validateModFiles(files) {
  * Resolves game paths against a prioritized set of mods.
  *
  * The original reader is injected so the same interface can wrap an in-memory
- * test fixture, an IndexedDB-backed game tree, or the future WASM VFS.
+ * test fixture or a future WASM virtual filesystem.
  */
 export class YwwModOverrides {
   constructor(readOriginalFile) {
@@ -191,47 +162,27 @@ export class YwwModOverrides {
       .map((mod) => this.getMod(mod.id));
   }
 
-  async saveOffline(indexedDb = globalThis.indexedDB) {
-    const database = await openModDatabase(indexedDb);
-    try {
-      const transaction = database.transaction(MOD_STORE, "readwrite");
-      const store = transaction.objectStore(MOD_STORE);
-      store.clear();
-      for (const mod of this.mods.values()) {
-        store.put({
-          id: mod.id,
-          name: mod.name,
-          enabled: mod.enabled,
-          priority: mod.priority,
-          files: [...mod.files.values()].map((file) => ({
-            path: file.path,
-            bytes: file.bytes,
-          })),
-        });
-      }
-      await transactionDone(transaction);
-    } finally {
-      database.close();
-    }
+  // Returns a detached snapshot in memory; callers must download it or hold it
+  // in RAM. Game files are never written to browser storage.
+  async saveOffline() {
+    return {
+      version: 1,
+      mods: [...this.mods.values()].map((mod) => ({
+        id: mod.id,
+        name: mod.name,
+        enabled: mod.enabled,
+        priority: mod.priority,
+        files: [...mod.files.values()].map((file) => ({ path: file.path, bytes: file.bytes.slice() })),
+      })),
+    };
   }
 
-  static async restoreOffline(readOriginalFile, indexedDb = globalThis.indexedDB) {
-    const database = await openModDatabase(indexedDb);
-    let records;
-    try {
-      const transaction = database.transaction(MOD_STORE, "readonly");
-      const request = transaction.objectStore(MOD_STORE).getAll();
-      records = await new Promise((resolve, reject) => {
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error || new Error("Could not read saved mods."));
-      });
-      await transactionDone(transaction);
-    } finally {
-      database.close();
+  static async restoreOffline(readOriginalFile, snapshot) {
+    if (!snapshot || snapshot.version !== 1 || !Array.isArray(snapshot.mods)) {
+      throw new Error("A version 1 in-memory mod snapshot is required.");
     }
-
     const manager = new YwwModOverrides(readOriginalFile);
-    for (const record of records || []) {
+    for (const record of snapshot.mods) {
       manager.addMod(record);
     }
     return manager;

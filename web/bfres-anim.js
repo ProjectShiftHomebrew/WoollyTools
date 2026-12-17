@@ -98,7 +98,12 @@ export function readBfresSkeletalAnimations(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   const r = makeReader(bytes);
   if (r.magic(0) !== "FRES") throw new Error("This file does not have a BFRES FRES header.");
+  if (r.u16(8) !== 0xfeff) throw new Error("Only big-endian Wii U BFRES animations are supported.");
   const version = r.u32(4);
+  const majorVersion = version >>> 24;
+  if (majorVersion !== 2 && majorVersion !== 3) {
+    throw new Error(`Wii U BFRES animation versions 2.x and 3.x are supported; version ${majorVersion}.x is not.`);
+  }
   const group = r.rel(0x28);
   if (!group) return { animations: [], warnings: [] };
   const count = r.u32(group + 4);

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { inflateSync } from "node:zlib";
 
 import {
+  decodeBffntSheets,
   encodeBffntEdits,
   extractBffnt,
   updateBffntCharacterMapInspector,
@@ -68,6 +70,95 @@ function makeBffnt(littleEndian = true) {
   bytes.set([0x11, 0x22, 0x33, 0x44], 160);
   return bytes;
 }
+
+function makeCafeBitmapFontSheet(formatCode, width, height, pixels) {
+  const bytes = new Uint8Array(160 + pixels.length);
+  const view = new DataView(bytes.buffer);
+  bytes.set(new TextEncoder().encode("FFNT"));
+  view.setUint16(4, 0xfeff, false);
+  view.setUint16(6, 32, false);
+  view.setUint32(8, 0x04000000, false);
+  view.setUint32(12, bytes.length, false);
+  view.setUint16(16, 1, false);
+  bytes.set(new TextEncoder().encode("FINF"), 32);
+  view.setUint32(36, 32, false);
+  view.setUint8(41, 8);
+  view.setUint16(44, 8, false);
+  view.setUint16(46, 0, false);
+  view.setUint32(52, 72, false);
+  bytes.set(new TextEncoder().encode("TGLP"), 64);
+  view.setUint32(68, 36, false);
+  view.setUint8(72, 1);
+  view.setUint8(73, 1);
+  view.setUint8(74, 1);
+  view.setUint32(76, pixels.length, false);
+  view.setUint16(84, 1, false);
+  view.setUint16(86, 1, false);
+  view.setUint16(88, width, false);
+  view.setUint16(90, height, false);
+  view.setUint32(92, 160, false);
+  view.setUint16(82, formatCode, false);
+  bytes.set(pixels, 160);
+  return bytes;
+}
+
+function readStoredPngRgba(png) {
+  const chunks = [];
+  let width = 0;
+  let height = 0;
+  for (let offset = 8; offset < png.length;) {
+    const view = new DataView(png.buffer, png.byteOffset + offset, 8);
+    const length = view.getUint32(0, false);
+    const type = new TextDecoder().decode(png.subarray(offset + 4, offset + 8));
+    const dataStart = offset + 8;
+    if (type === "IHDR") {
+      const header = new DataView(png.buffer, png.byteOffset + dataStart, length);
+      width = header.getUint32(0, false);
+      height = header.getUint32(4, false);
+    } else if (type === "IDAT") {
+      chunks.push(png.subarray(dataStart, dataStart + length));
+    }
+    offset = dataStart + length + 4;
+  }
+  const compressed = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    compressed.set(chunk, offset);
+    offset += chunk.length;
+  }
+  const scanlines = inflateSync(compressed);
+  const rowSize = width * 4;
+  const rgba = new Uint8Array(width * height * 4);
+  for (let row = 0; row < height; row += 1) {
+    assert.equal(scanlines[row * (rowSize + 1)], 0, "expected unfiltered PNG rows");
+    rgba.set(scanlines.subarray(row * (rowSize + 1) + 1, (row + 1) * (rowSize + 1)), row * rowSize);
+  }
+  return { width, height, rgba };
+}
+
+test("Wii U BFFNT linear luminance sheet converts to pixel-accurate offline PNG", async () => {
+  const parsed = await decodeBffntSheets(
+    makeCafeBitmapFontSheet(7, 2, 2, Uint8Array.of(10, 80, 160, 240)),
+  );
+  assert.equal(parsed.warnings.length, 0);
+  assert.equal(parsed.images.length, 1);
+  assert.equal(parsed.images[0].name, "sheet_0.png");
+  const png = readStoredPngRgba(parsed.images[0].data);
+  assert.deepEqual([png.width, png.height], [2, 2]);
+  assert.deepEqual([...png.rgba], [
+    160, 160, 160, 255, 240, 240, 240, 255,
+    10, 10, 10, 255, 80, 80, 80, 255,
+  ]);
+});
+
+test("unsupported BFFNT sheet formats stay raw and report the missing decoder", async () => {
+  const bytes = makeCafeBitmapFontSheet(99, 2, 2, Uint8Array.of(1, 2, 3, 4));
+  const extracted = extractBffnt(bytes);
+  const decoded = await decodeBffntSheets(bytes, extracted);
+  assert.equal(decoded.images.length, 0);
+  assert.match(decoded.warnings[0], /format 99.*not decoded/i);
+  assert.equal(extracted.entries.find((entry) => entry.name === "sheet_0.bin").data.length, 4);
+});
 
 for (const littleEndian of [true, false]) {
   test(`BFFNT metrics and glyph widths rebuild in ${littleEndian ? "little" : "big"}-endian`, () => {

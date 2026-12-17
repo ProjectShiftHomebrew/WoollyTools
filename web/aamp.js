@@ -304,6 +304,8 @@ export function decodeAamp(input) {
       flags: hexHash(flags),
       parameterObjectVersion: pioVersion,
       parameterObjectType,
+      reservedHeaderBytes: Array.from(bytes.subarray(12, 16)),
+      opaqueHeaderBytes: version === 2 ? Array.from(bytes.subarray(24, 48)) : [],
       rootOffset,
       listCount: countLists(root),
       objectCount: countObjects(root),
@@ -407,7 +409,8 @@ function encodeAampValue(type, value, writer, typeId) {
       return aampBytes([...curve.flags.map((flag) => writer.u32(flag)), ...curve.samples.map((sample) => writer.f32(sample))]);
     }));
   }
-  if (Number.isInteger(typeId) && value && typeof value.rawHex === "string" && value.rawHex.length % 2 === 0) {
+  if (Number.isInteger(typeId) && value && typeof value.rawHex === "string" &&
+      value.rawHex.length <= 512 * 1024 * 1024 && /^(?:[0-9a-f]{2})*$/i.test(value.rawHex)) {
     return Uint8Array.from(value.rawHex.match(/.{2}/g) || [], (byte) => Number.parseInt(byte, 16));
   }
   throw new Error(`AAMP type “${type}” cannot be rebuilt.`);
@@ -460,6 +463,14 @@ export function encodeAampV1(root, metadata = {}) {
   header.set(new TextEncoder().encode("AAMP"));
   const headerView = new DataView(header.buffer);
   headerView.setUint32(4, 1, littleEndian);
+  const reservedHeaderBytes = metadata.reservedHeaderBytes;
+  if (reservedHeaderBytes !== undefined) {
+    if (!Array.isArray(reservedHeaderBytes) || reservedHeaderBytes.length !== 4 ||
+        reservedHeaderBytes.some((byte) => !Number.isInteger(byte) || byte < 0 || byte > 255)) {
+      throw new Error("AAMP reserved header bytes are invalid.");
+    }
+    header.set(reservedHeaderBytes, 12);
+  }
   const flags = metadata.flags ? aampHash(metadata.flags) : 0;
   headerView.setUint32(8, (flags & 0xfffffffe) | (littleEndian ? 1 : 0), littleEndian);
   headerView.setUint32(16, Number(metadata.parameterObjectVersion) || 0, littleEndian);
@@ -586,6 +597,22 @@ export function encodeAampV2(root, metadata = {}) {
   view.setUint32(16, Number(metadata.parameterObjectVersion) || 0, littleEndian);
   view.setUint32(20, rootOffset - 0x30, littleEndian);
   writeList(root, rootOffset, 0);
+  const reservedHeaderBytes = metadata.reservedHeaderBytes;
+  if (reservedHeaderBytes !== undefined) {
+    if (!Array.isArray(reservedHeaderBytes) || reservedHeaderBytes.length !== 4 ||
+        reservedHeaderBytes.some((byte) => !Number.isInteger(byte) || byte < 0 || byte > 255)) {
+      throw new Error("AAMP reserved header bytes are invalid.");
+    }
+    buffer.set(reservedHeaderBytes, 12);
+  }
+  const opaqueHeaderBytes = metadata.opaqueHeaderBytes;
+  if (opaqueHeaderBytes !== undefined) {
+    if (!Array.isArray(opaqueHeaderBytes) || opaqueHeaderBytes.length !== 24 ||
+        opaqueHeaderBytes.some((byte) => !Number.isInteger(byte) || byte < 0 || byte > 255)) {
+      throw new Error("AAMP opaque header bytes are invalid.");
+    }
+    buffer.set(opaqueHeaderBytes, 24);
+  }
   return buffer.slice(0, cursor);
 }
 

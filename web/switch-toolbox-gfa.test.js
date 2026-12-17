@@ -4,10 +4,14 @@ import test from "node:test";
 
 import initWasm, { extract_gfa, pack_gfa, pack_gfa_layout, pack_gfa_with_offset } from "./pkg/woollytools_wasm.js";
 import {
+  addSwitchArchiveEntries,
   GFA_ARCHIVE_FORMAT,
   readGfaHeader,
   readSwitchArchive,
+  removeSwitchArchiveEntries,
+  renameSwitchArchiveEntry,
   rebuildSwitchArchive,
+  replaceSwitchArchiveEntries,
   replaceSwitchArchiveEntryData,
   setSwitchArchiveGfaRuntime,
 } from "./switch-toolbox-workbench.js";
@@ -51,6 +55,32 @@ test("Switch WebBox opens a GFA archive and rebuilds edits with its original set
   const reopened = readSwitchArchive(rebuilt.bytes, "level.gfa");
   assert.equal(new TextDecoder().decode(reopened.entries.find((entry) => entry.path === "a.txt").data), "edited");
   assert.deepEqual([...reopened.entries.find((entry) => entry.path === "folder/b.bin").data], [1, 2, 3, 4, 5]);
+});
+
+test("GFA supports adding, replacing, moving, and deleting nested paths before native rebuild", () => {
+  const source = pack_gfa(sample(), "3.1", "bpe", true);
+  const model = readSwitchArchive(source, "mutable.gfa");
+  model.entries = addSwitchArchiveEntries(model, [
+    { path: "new/deep/temporary.bin", data: text("temporary") },
+    { path: "new/deep/added.bin", data: text("added") },
+  ]);
+  model.entries = replaceSwitchArchiveEntries(model, [
+    { path: "folder/b.bin", data: text("replacement") },
+  ]);
+  renameSwitchArchiveEntry(model, "a.txt", "moved/a.txt");
+  model.entries = removeSwitchArchiveEntries(model.entries, "temporary.bin").remaining;
+
+  const rebuilt = rebuildSwitchArchive(model);
+  const reopened = readSwitchArchive(rebuilt.bytes, "mutable.gfa");
+  assert.deepEqual(reopened.entries.map((entry) => entry.path).sort(), [
+    "folder/b.bin",
+    "moved/a.txt",
+    "new/deep/added.bin",
+  ]);
+  assert.equal(readGfaHeader(rebuilt.bytes).compression, "bpe");
+  assert.equal(new TextDecoder().decode(reopened.entries.find((entry) => entry.path === "folder/b.bin").data), "replacement");
+  assert.equal(new TextDecoder().decode(reopened.entries.find((entry) => entry.path === "moved/a.txt").data), "alpha payload");
+  assert.equal(new TextDecoder().decode(reopened.entries.find((entry) => entry.path === "new/deep/added.bin").data), "added");
 });
 
 test("GFA rebuild falls back to the default offset when the table outgrows 0x2000", () => {
@@ -117,6 +147,7 @@ test("Packing rejects a custom offset that would overlap the file table", () => 
 });
 
 const ywwDataGfa = new URL("../../../generated-artifacts/yww-extracted/Yoshi's Woolly World/Yoshi's Woolly World [AYCE0101]/content/data.gfa", import.meta.url);
+const allowLocalGameFixtures = process.env.WOOLLYTOOLS_ENABLE_GAME_FIXTURE_TESTS === "1";
 
 test("GFA rebuild writes folder records instead of flattening nested paths", () => {
   const files = [
@@ -135,7 +166,9 @@ test("GFA rebuild writes folder records instead of flattening nested paths", () 
   assert.throws(() => pack_gfa_layout(files, "3.1", "none", 0, 0x2000), /multiple of it/);
 });
 
-test("Rebuilding the shipped YWW data.gfa reproduces its original folder table", { skip: !existsSync(ywwDataGfa) }, () => {
+test("Rebuilding the shipped YWW data.gfa reproduces its original folder table", {
+  skip: !allowLocalGameFixtures || !existsSync(ywwDataGfa),
+}, () => {
   const original = new Uint8Array(readFileSync(ywwDataGfa));
   const model = readSwitchArchive(original, "data.gfa");
   const header = readGfaHeader(original);

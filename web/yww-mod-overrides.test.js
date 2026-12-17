@@ -123,7 +123,14 @@ test("folder import removes only the selected folder prefix", async () => {
   assert.equal(new TextDecoder().decode(result.bytes), "folder replacement");
 });
 
-test("offline persistence reports unsupported browser storage explicitly", async () => {
+test("mod snapshots remain in memory and never require browser storage", async () => {
   const mods = new YwwModOverrides(async () => null);
-  await assert.rejects(mods.saveOffline(null), /does not provide IndexedDB/i);
+  mods.addMod({ id: "snapshot", name: "Snapshot", files: [{ path: "content/model/yoshi.bin", bytes: new Uint8Array([4, 5]) }] });
+  const snapshot = await mods.saveOffline();
+  assert.equal(snapshot.version, 1);
+  assert.deepEqual([...snapshot.mods[0].files[0].bytes], [4, 5]);
+  const restored = await YwwModOverrides.restoreOffline(async () => null, snapshot);
+  const result = await restored.resolve("content/model/yoshi.bin");
+  assert.equal(result.source, "mod");
+  assert.deepEqual([...result.bytes], [4, 5]);
 });

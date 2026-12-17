@@ -1,9 +1,26 @@
 import { decodeDds, rgbaToPng } from "./dds.js";
 
 const MAX_TEXTURES = 8_192;
+const MAX_SUBRESOURCES = 4_096;
 const MAX_TEXTURE_OUTPUT = 128 * 1024 * 1024;
 const MAX_TOTAL_OUTPUT = 256 * 1024 * 1024;
 const decoder = new TextDecoder("utf-8", { fatal: true });
+let wasmBlockEncoder = null;
+let wasmDeswizzler = null;
+
+export function setBntxBlockEncoder(encoder) {
+  if (encoder !== null && typeof encoder !== "function") {
+    throw new TypeError("The BNTX block encoder must be a function or null.");
+  }
+  wasmBlockEncoder = encoder;
+}
+
+export function setBntxDeswizzler(deswizzler) {
+  if (deswizzler !== null && typeof deswizzler !== "function") {
+    throw new TypeError("The BNTX deswizzler must be a function or null.");
+  }
+  wasmDeswizzler = deswizzler;
+}
 
 function requireRange(bytes, offset, length, label) {
   if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) ||
@@ -108,7 +125,15 @@ function parseTexture(bytes, view, infoBlock, index) {
     }
     return address - dataOffset;
   });
+  if (mipOffsets[0] !== 0 || mipOffsets.some((offset, mip) =>
+    mip > 0 && offset <= mipOffsets[mip - 1])) {
+    throw new Error(`${name} mip data pointers are not in a safe ascending order.`);
+  }
   const format = view.getUint32(info + 0x0c, true);
+  const tileMode = view.getUint16(info + 0x02, true);
+  const blockHeightLog2 = view.getUint32(info + 0x24, true) & 7;
+  if (tileMode > 1) throw new Error(`${name} Tegra tile mode ${tileMode} is not supported.`);
+  if (blockHeightLog2 > 5) throw new Error(`${name} has an unsupported Tegra block height.`);
   return {
     index,
     name,
@@ -120,9 +145,9 @@ function parseTexture(bytes, view, infoBlock, index) {
     format,
     formatName: formatName(format),
     flags: bytes[info],
-    tileMode: view.getUint16(info + 0x02, true),
+    tileMode,
     swizzle: view.getUint16(info + 0x04, true),
-    blockHeightLog2: Math.min(5, view.getUint32(info + 0x24, true) & 7),
+    blockHeightLog2,
     alignment: view.getUint32(info + 0x44, true),
     componentSelectors: view.getUint32(info + 0x48, true),
     mipCount,
@@ -160,22 +185,132 @@ function roundUp(value, multiple) {
   return Math.ceil(value / multiple) * multiple;
 }
 
-function deswizzleMip(texture, layout, platform) {
-  const width = Math.ceil(texture.width / layout.blockWidth);
-  const height = Math.ceil(texture.height / layout.blockHeight);
+function effectiveBlockHeightLog2(texture, layout, mip) {
+  let blockHeightShift = 0;
+  const linesPerBlockHeight = (1 << texture.blockHeightLog2) * 8;
+  for (let level = 0; level <= mip; level += 1) {
+    const heightBlocks = Math.ceil(mipDimension(texture.height, level) / layout.blockHeight);
+    let roundedHeight = 1;
+    while (roundedHeight < heightBlocks) roundedHeight *= 2;
+    if (roundedHeight < linesPerBlockHeight) blockHeightShift += 1;
+  }
+  return Math.max(0, texture.blockHeightLog2 - blockHeightShift);
+}
+
+function mipSurfaceLayout(texture, layout, mip) {
+  const widthBlocks = Math.ceil(mipDimension(texture.width, mip) / layout.blockWidth);
+  const heightBlocks = Math.ceil(mipDimension(texture.height, mip) / layout.blockHeight);
+  if (texture.tileMode === 1) {
+    const pitch = roundUp(widthBlocks * layout.bytesPerBlock, 32);
+    return { surfaceSize: pitch * heightBlocks, blockHeightLog2: 0 };
+  }
+  const blockHeightLog2 = effectiveBlockHeightLog2(texture, layout, mip);
+  const surfacePitch = roundUp(widthBlocks * layout.bytesPerBlock, 64);
+  const surfaceHeight = roundUp(heightBlocks, (1 << blockHeightLog2) * 8);
+  return { surfaceSize: surfacePitch * surfaceHeight, blockHeightLog2 };
+}
+
+function describeSubresources(texture, layout) {
+  if (texture.depth > 1 || texture.dimension === 2) {
+    throw new Error(`${texture.name} is a 3D texture; depth subresources are not supported.`);
+  }
+  const isCube = texture.dimension === 3 || texture.dimension === 8;
+  const layerCount = texture.arrayCount * (isCube ? 6 : 1);
+  if (!Number.isSafeInteger(layerCount) || layerCount < 1 || layerCount > MAX_SUBRESOURCES) {
+    throw new RangeError(`${texture.name} has too many array layers or cube faces.`);
+  }
+  const alignment = texture.alignment;
+  if (!Number.isSafeInteger(alignment) || alignment < 1 ||
+      (alignment & (alignment - 1)) !== 0) {
+    throw new Error(`${texture.name} has an invalid BNTX subresource alignment.`);
+  }
+
+  const mips = [];
+  for (let mip = 0; mip < texture.mipCount; mip += 1) {
+    const { surfaceSize, blockHeightLog2 } = mipSurfaceLayout(texture, layout, mip);
+    const layerStride = roundUp(surfaceSize, alignment);
+    const mipStart = texture.mipOffsets[mip];
+    const mipEnd = mip + 1 < texture.mipCount
+      ? texture.mipOffsets[mip + 1]
+      : texture.imageSize;
+    const requiredSize = layerStride * layerCount;
+    if (!Number.isSafeInteger(surfaceSize) || surfaceSize < 1 ||
+        !Number.isSafeInteger(layerStride) || !Number.isSafeInteger(requiredSize) ||
+        mipStart % alignment !== 0 || requiredSize > mipEnd - mipStart) {
+      throw new RangeError(`${texture.name} mip ${mip} has an incomplete or misaligned subresource table.`);
+    }
+    mips.push({ mipStart, layerStride, surfaceSize, blockHeightLog2 });
+  }
+
+  const faceNames = ["positive-x", "negative-x", "positive-y", "negative-y", "positive-z", "negative-z"];
+  return Array.from({ length: layerCount }, (_, index) => {
+    const faceIndex = index % 6;
+    const cubeIndex = Math.floor(index / 6);
+    let label;
+    let suffix;
+    let kind;
+    if (isCube) {
+      const faceName = faceNames[faceIndex];
+      label = texture.arrayCount > 1
+        ? `Cube ${cubeIndex + 1} · ${faceName.replace("-", " ").toUpperCase()}`
+        : `Face ${faceName.replace("-", " ").toUpperCase()}`;
+      suffix = texture.arrayCount > 1
+        ? `.cube-${cubeIndex + 1}.face-${faceName}`
+        : `.face-${faceName}`;
+      kind = "cube-face";
+    } else if (layerCount > 1) {
+      label = `Layer ${index + 1}`;
+      suffix = `.layer-${index + 1}`;
+      kind = "array-layer";
+    } else {
+      label = "2D image";
+      suffix = "";
+      kind = "image";
+    }
+    return { index, label, kind, suffix, mips };
+  });
+}
+
+function deswizzleMip(texture, layout, platform, mip, subresourceIndex = 0) {
+  const widthPixels = mipDimension(texture.width, mip);
+  const heightPixels = mipDimension(texture.height, mip);
+  const width = Math.ceil(widthPixels / layout.blockWidth);
+  const height = Math.ceil(heightPixels / layout.blockHeight);
   const outputLength = width * height * layout.bytesPerBlock;
   if (!Number.isSafeInteger(outputLength) || outputLength > MAX_TEXTURE_OUTPUT) {
     throw new RangeError(`${texture.name} first mip exceeds the browser export limit.`);
   }
   const output = new Uint8Array(outputLength);
-  const blockHeight = 1 << texture.blockHeightLog2;
+  const subresource = texture.subresources?.[subresourceIndex];
+  const mipLayout = subresource?.mips[mip];
+  if (!mipLayout) throw new RangeError(`${texture.name} has no validated subresource for mip ${mip}.`);
+  const blockHeightLog2 = mipLayout.blockHeightLog2;
+  const blockHeight = 1 << blockHeightLog2;
   const pitch = roundUp(width * layout.bytesPerBlock, texture.tileMode === 1 ? 32 : 64);
   const surfaceHeight = texture.tileMode === 1 ? height : roundUp(height, blockHeight * 8);
   const surfaceSize = pitch * surfaceHeight;
-  if (!Number.isSafeInteger(surfaceSize) || surfaceSize > texture.imageData.length) {
-    throw new RangeError(`${texture.name} first-mip surface exceeds its stored image data.`);
+  const mipStart = mipLayout.mipStart + subresourceIndex * mipLayout.layerStride;
+  const mipData = texture.imageData.subarray(mipStart, mipStart + mipLayout.surfaceSize);
+  if (!Number.isSafeInteger(surfaceSize) || surfaceSize > mipData.length) {
+    throw new RangeError(`${texture.name} mip ${mip} surface exceeds its stored image data.`);
   }
   const isOrin = platform === "Ounc";
+  if (wasmDeswizzler) {
+    const decoded = wasmDeswizzler(
+      mipData,
+      width,
+      height,
+      layout.bytesPerBlock,
+      texture.tileMode,
+      blockHeightLog2,
+      isOrin,
+    );
+    if (!(decoded instanceof Uint8Array) || decoded.length !== outputLength) {
+      throw new Error(`${texture.name} returned invalid data from the local Tegra deswizzler.`);
+    }
+    return decoded;
+  }
+
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       let sourceOffset;
@@ -195,16 +330,16 @@ function deswizzleMip(texture, layout, platform) {
         sourceOffset = gob + gobOffset;
       }
       const destinationOffset = (y * width + x) * layout.bytesPerBlock;
-      if (sourceOffset + layout.bytesPerBlock <= surfaceSize &&
-          sourceOffset + layout.bytesPerBlock <= texture.imageData.length) {
-        output.set(texture.imageData.subarray(sourceOffset, sourceOffset + layout.bytesPerBlock), destinationOffset);
+      if (sourceOffset + layout.bytesPerBlock <= mipLayout.surfaceSize &&
+          sourceOffset + layout.bytesPerBlock <= mipData.length) {
+        output.set(mipData.subarray(sourceOffset, sourceOffset + layout.bytesPerBlock), destinationOffset);
       }
     }
   }
   return output;
 }
 
-function makeDdsHeader(texture, layout, payloadSize) {
+function makeDdsHeader(texture, layout, payloadSize, mipCount = 1) {
   const selectors = Array.from({ length: 4 }, (_, index) => {
     const value = (texture.componentSelectors >>> (index * 8)) & 0xff;
     return value || index + 2;
@@ -217,11 +352,12 @@ function makeDdsHeader(texture, layout, payloadSize) {
   const set = (offset, value) => view.setUint32(offset, value >>> 0, true);
   output.set([0x44, 0x44, 0x53, 0x20], 0);
   set(4, 124);
-  set(8, compressed ? 0x00081007 : 0x0000100f);
+  const mipFlags = mipCount > 1 ? 0x00020000 : 0;
+  set(8, (compressed ? 0x00081007 : 0x0000100f) | mipFlags);
   set(12, texture.height);
   set(16, texture.width);
   set(20, compressed ? payloadSize : texture.width * (layout.kind === "R8" ? 1 : layout.kind === "RGB565" || layout.kind === "R8G8" ? 2 : 4));
-  set(28, 1);
+  set(28, mipCount);
   set(76, 32);
   if (compressed) {
     set(80, 4);
@@ -249,7 +385,7 @@ function makeDdsHeader(texture, layout, payloadSize) {
     set(100, maskTable[selectors[2]] || 0);
     set(104, maskTable[selectors[3]] || 0);
   }
-  set(108, 0x1000);
+  set(108, mipCount > 1 ? 0x00401008 : 0x1000);
   return output;
 }
 
@@ -404,7 +540,10 @@ export function replaceBntxTexture(input, textureName, replacementDds) {
     ? scanned.textures[textureName]
     : scanned.textures.find((item) => item.name === textureName);
   if (!texture) throw new Error(`BNTX texture "${textureName}" was not found.`);
-  if (texture.arrayCount > 1 || texture.depth > 1) throw new Error("BNTX array and 3D textures cannot be replaced in this browser editor.");
+  if (texture.arrayCount > 1 || texture.depth > 1 ||
+      texture.dimension === 2 || texture.dimension === 3 || texture.dimension === 8) {
+    throw new Error("BNTX array, cube, and 3D textures cannot be replaced in this browser editor.");
+  }
   const layout = nativeLayout(texture.format);
   if (!layout || layout.kind === "ASTC") throw new Error(`${texture.formatName} does not have a compatible DDS replacement path.`);
   const maximumMipCount = Math.floor(Math.log2(Math.max(texture.width, texture.height))) + 1;
@@ -439,27 +578,149 @@ export function replaceBntxTexture(input, textureName, replacementDds) {
   return output;
 }
 
-async function exportTexture(texture, layout, platform, toPng) {
-  if (texture.arrayCount > 1 || texture.depth > 1) {
-    throw new Error("Array and 3D textures are listed but not exported by this browser port.");
+function downsampleRgba8(source, width, height) {
+  const nextWidth = mipDimension(width, 1);
+  const nextHeight = mipDimension(height, 1);
+  const output = new Uint8Array(nextWidth * nextHeight * 4);
+  for (let y = 0; y < nextHeight; y += 1) {
+    for (let x = 0; x < nextWidth; x += 1) {
+      let alphaTotal = 0;
+      let redTotal = 0;
+      let greenTotal = 0;
+      let blueTotal = 0;
+      let count = 0;
+      for (let dy = 0; dy < 2; dy += 1) {
+        for (let dx = 0; dx < 2; dx += 1) {
+          const sampleX = Math.min(width - 1, x * 2 + dx);
+          const sampleY = Math.min(height - 1, y * 2 + dy);
+          const offset = (sampleY * width + sampleX) * 4;
+          const alpha = source[offset + 3];
+          redTotal += source[offset] * alpha;
+          greenTotal += source[offset + 1] * alpha;
+          blueTotal += source[offset + 2] * alpha;
+          alphaTotal += alpha;
+          count += 1;
+        }
+      }
+      const target = (y * nextWidth + x) * 4;
+      output[target] = alphaTotal ? Math.round(redTotal / alphaTotal) : 0;
+      output[target + 1] = alphaTotal ? Math.round(greenTotal / alphaTotal) : 0;
+      output[target + 2] = alphaTotal ? Math.round(blueTotal / alphaTotal) : 0;
+      output[target + 3] = Math.round(alphaTotal / count);
+    }
   }
-  const payload = deswizzleMip(texture, layout, platform);
-  if (layout.kind === "ASTC") return { name: `${texture.name}.astc`, data: makeAstcFile(texture, layout, payload), preview: null };
-  const header = makeDdsHeader(texture, layout, payload.length);
-  const dds = new Uint8Array(header.length + payload.length);
+  return { width: nextWidth, height: nextHeight, data: output };
+}
+
+export function replaceBntxTextureFromRgba(input, textureName, rgba, encodeBlock = wasmBlockEncoder) {
+  const scanned = scanBntx(input);
+  const texture = Number.isInteger(textureName)
+    ? scanned.textures[textureName]
+    : scanned.textures.find((item) => item.name === textureName);
+  if (!texture) throw new Error(`BNTX texture "${textureName}" was not found.`);
+  const layout = nativeLayout(texture.format);
+  if (!["RGBA8", "BC1", "BC2", "BC3", "BC4", "BC5"].includes(layout?.kind)) {
+    throw new Error(`${texture.formatName} PNG replacement is not supported yet; use a matching DDS for this texture.`);
+  }
+  if (["BC1", "BC2", "BC3", "BC4", "BC5"].includes(layout.kind) && typeof encodeBlock !== "function") {
+    throw new Error("The local Rust/WASM block encoder is not initialized.");
+  }
+  if ((layout.kind === "BC4" || layout.kind === "BC5") && (texture.format & 0xff) === 2) {
+    throw new Error(`${texture.formatName} signed-channel PNG encoding is not supported yet.`);
+  }
+  if (texture.arrayCount > 1 || texture.depth > 1 ||
+      texture.dimension === 2 || texture.dimension === 3 || texture.dimension === 8) {
+    throw new Error("BNTX array, cube, and 3D textures cannot be replaced in this browser editor.");
+  }
+  const base = rgba instanceof Uint8Array ? rgba : new Uint8Array(rgba || 0);
+  const expectedBaseBytes = texture.width * texture.height * 4;
+  if (!Number.isSafeInteger(expectedBaseBytes) || expectedBaseBytes > MAX_TEXTURE_OUTPUT ||
+      base.length !== expectedBaseBytes) {
+    throw new Error(`PNG pixels must contain exactly ${texture.width} × ${texture.height} RGBA pixels.`);
+  }
+  const mipCount = texture.mipCount;
+  const maximumMipCount = Math.floor(Math.log2(Math.max(texture.width, texture.height))) + 1;
+  if (mipCount > maximumMipCount) throw new Error("The BNTX texture declares more mip levels than its dimensions allow.");
+
+  const mips = [{ width: texture.width, height: texture.height, data: base }];
+  while (mips.length < mipCount) {
+    const previous = mips.at(-1);
+    mips.push(downsampleRgba8(previous.data, previous.width, previous.height));
+  }
+  const payloads = mips.map((mip) => {
+    if (layout.kind === "RGBA8") return mip.data;
+    const encoded = encodeBlock(layout.kind, mip.data, mip.width, mip.height);
+    return encoded instanceof Uint8Array ? encoded : new Uint8Array(encoded);
+  });
+  const payloadSize = payloads.reduce((sum, payload) => sum + payload.length, 0);
+  const expectedPayloadSize = mips.reduce((sum, _mip, index) =>
+    sum + mipPayloadSize(texture, layout, index), 0);
+  if (payloadSize !== expectedPayloadSize) {
+    throw new Error(`Texture encoder returned ${payloadSize} bytes; expected ${expectedPayloadSize}.`);
+  }
+  if (!Number.isSafeInteger(payloadSize) || payloadSize > MAX_TEXTURE_OUTPUT) {
+    throw new RangeError(`${texture.name} mip chain exceeds the browser texture replacement limit.`);
+  }
+  const header = makeDdsHeader(texture, layout, payloadSize, mipCount);
+  const dds = new Uint8Array(header.length + payloadSize);
   dds.set(header);
-  dds.set(payload, header.length);
-  const decoded = decodeDds(dds);
-  const png = await toPng(decoded.width, decoded.height, decoded.rgba);
-  return { name: `${texture.name}.dds`, data: dds, preview: { name: `${texture.name}.png`, data: png } };
+  let offset = header.length;
+  for (const payload of payloads) {
+    dds.set(payload, offset);
+    offset += payload.length;
+  }
+  return replaceBntxTexture(scanned.bytes, texture.index, dds);
+}
+
+async function exportTexture(texture, layout, platform, toPng) {
+  const outputs = [];
+  for (const subresource of texture.subresources) {
+    for (let mip = 0; mip < texture.mipCount; mip += 1) {
+      const mipTexture = {
+        ...texture,
+        width: mipDimension(texture.width, mip),
+        height: mipDimension(texture.height, mip),
+      };
+      const mipSuffix = mip === 0 ? "" : `.mip-${mip}`;
+      const suffix = `${subresource.suffix}${mipSuffix}`;
+      const payload = deswizzleMip(texture, layout, platform, mip, subresource.index);
+      if (layout.kind === "ASTC") {
+        outputs.push({
+          name: `${texture.name}${suffix}.astc`,
+          data: makeAstcFile(mipTexture, layout, payload),
+          preview: null,
+        });
+        continue;
+      }
+      const header = makeDdsHeader(mipTexture, layout, payload.length);
+      const dds = new Uint8Array(header.length + payload.length);
+      dds.set(header);
+      dds.set(payload, header.length);
+      const decoded = decodeDds(dds);
+      const png = await toPng(decoded.width, decoded.height, decoded.rgba);
+      outputs.push({
+        name: `${texture.name}${suffix}.dds`,
+        data: dds,
+        preview: { name: `${texture.name}${suffix}.png`, data: png },
+      });
+    }
+  }
+  return outputs;
 }
 
 function estimateTextureOutput(texture, layout) {
-  const blocksWide = Math.ceil(texture.width / layout.blockWidth);
-  const blocksHigh = Math.ceil(texture.height / layout.blockHeight);
-  const nativeBytes = blocksWide * blocksHigh * layout.bytesPerBlock;
-  const previewBytes = layout.kind === "ASTC" ? 16 : texture.width * texture.height * 4 + 4_096;
-  const estimate = nativeBytes + previewBytes + 148;
+  let estimate = 0;
+  for (const _subresource of texture.subresources) {
+    for (let mip = 0; mip < texture.mipCount; mip += 1) {
+      const width = mipDimension(texture.width, mip);
+      const height = mipDimension(texture.height, mip);
+      const blocksWide = Math.ceil(width / layout.blockWidth);
+      const blocksHigh = Math.ceil(height / layout.blockHeight);
+      const nativeBytes = blocksWide * blocksHigh * layout.bytesPerBlock;
+      const previewBytes = layout.kind === "ASTC" ? 16 : width * height * 4 + 4_096;
+      estimate += nativeBytes + previewBytes + 148;
+    }
+  }
   if (!Number.isSafeInteger(estimate) || estimate > MAX_TEXTURE_OUTPUT) {
     throw new RangeError(`${texture.name} exceeds the browser's per-texture export limit.`);
   }
@@ -487,19 +748,27 @@ export async function inspectBntx(input, { toPng = rgbaToPng } = {}) {
       continue;
     }
     try {
+      texture.subresources = describeSubresources(texture, layout);
       const estimate = estimateTextureOutput(texture, layout);
       if (totalOutput + estimate > MAX_TOTAL_OUTPUT) {
         throw new RangeError("The BNTX export output exceeds the browser's total limit.");
       }
-      const result = await exportTexture({ ...texture, name: outputName }, layout, platform, toPng);
-      totalOutput += result.data.byteLength + (result.preview?.data.byteLength || 0);
-      if (result.data.byteLength > MAX_TEXTURE_OUTPUT || totalOutput > MAX_TOTAL_OUTPUT) {
+      const results = await exportTexture({ ...texture, name: outputName }, layout, platform, toPng);
+      const resultSize = results.reduce((sum, result) =>
+        sum + result.data.byteLength + (result.preview?.data.byteLength || 0), 0);
+      if (results.some((result) => result.data.byteLength > MAX_TEXTURE_OUTPUT) ||
+          !Number.isSafeInteger(resultSize) || totalOutput + resultSize > MAX_TOTAL_OUTPUT) {
         throw new RangeError("The BNTX export output exceeds the browser's per-texture or total limit.");
       }
-      entries.push({ name: result.name, data: result.data });
-      if (result.preview) entries.push(result.preview);
+      for (const result of results) {
+        entries.push({ name: result.name, data: result.data });
+        if (result.preview) entries.push(result.preview);
+      }
+      totalOutput += resultSize;
       exported.push(outputName);
     } catch (error) {
+      texture.subresourceError = error.message || String(error);
+      texture.subresources = [];
       warnings.push(`${texture.name}: ${error.message || String(error)}`);
     }
   }
@@ -520,13 +789,68 @@ export async function inspectBntx(input, { toPng = rgbaToPng } = {}) {
         arrayCount: texture.arrayCount,
         format: texture.formatName,
         mipCount: texture.mipCount,
+        subresources: (texture.subresources || []).map((subresource) => ({
+          index: subresource.index,
+          label: subresource.label,
+          kind: subresource.kind,
+          mips: Array.from({ length: texture.mipCount }, (_, level) => {
+            const mipSuffix = level === 0 ? "" : `.mip-${level}`;
+            const suffix = `${subresource.suffix}${mipSuffix}`;
+            const astc = texture.exportType === "ASTC";
+            return {
+              level,
+              subresourceIndex: subresource.index,
+              subresourceLabel: subresource.label,
+              width: mipDimension(texture.width, level),
+              height: mipDimension(texture.height, level),
+              exportName: texture.exportType
+                ? `${texture.exportName}${suffix}.${astc ? "astc" : "dds"}`
+                : null,
+              previewName: texture.exportType && !astc
+                ? `${texture.exportName}${suffix}.png`
+                : null,
+              preview: astc ? "not available · ASTC decoder not bundled" :
+                texture.exportType ? "PNG available" : "not available",
+            };
+          }),
+        })),
+        mips: (texture.subresources?.[0]?.mips || []).map((_mip, level) => {
+          const suffix = level === 0 ? "" : `.mip-${level}`;
+          const subresourceSuffix = texture.subresources[0].suffix;
+          const astc = texture.exportType === "ASTC";
+          return {
+            level,
+            subresourceIndex: texture.subresources[0].index,
+            subresourceLabel: texture.subresources[0].label,
+            width: mipDimension(texture.width, level),
+            height: mipDimension(texture.height, level),
+            exportName: texture.exportType
+              ? `${texture.exportName}${subresourceSuffix}${suffix}.${astc ? "astc" : "dds"}`
+              : null,
+            previewName: texture.exportType && !astc
+              ? `${texture.exportName}${subresourceSuffix}${suffix}.png`
+              : null,
+            preview: astc ? "not available · ASTC decoder not bundled" :
+              texture.exportType ? "PNG available" : "not available",
+          };
+        }),
         tileMode: texture.tileMode,
+        componentSelectors: Array.from({ length: 4 }, (_, channel) =>
+          (texture.componentSelectors >>> (channel * 8)) & 0xff),
         firstMipBytes: Math.ceil(texture.width / (nativeLayout(texture.format)?.blockWidth || 1)) *
           Math.ceil(texture.height / (nativeLayout(texture.format)?.blockHeight || 1)) *
           (nativeLayout(texture.format)?.bytesPerBlock || 0),
-        export: texture.exportType ? `${texture.exportType} · ${texture.arrayCount > 1 || texture.depth > 1 ? "unsupported array/depth" : "available"}` : "not available",
+        export: texture.exportType
+          ? texture.depth > 1 || texture.dimension === 2
+            ? `${texture.exportType} · unsupported 3D depth`
+            : texture.subresourceError
+              ? `${texture.exportType} · unavailable: invalid subresource layout`
+            : texture.exportType === "ASTC"
+              ? "ASTC · raw blocks only (PNG decoder not bundled)"
+              : `${texture.exportType} · PNG and DDS available`
+          : "not available",
       })),
-      note: "DDS and PNG exports contain the base mip. Compatible replacements can update the complete matching DDS mip chain in a separate copy; the source BNTX file is not modified.",
+      note: "Supported 2D, array-layer, and cube-face subresources export each mip as a separate DDS and PNG preview. Array and cube filenames identify their layer or face. ASTC exports raw .astc files without PNG previews because no ASTC decoder is bundled. 3D depth subresources remain unsupported. Compatible single-2D replacements update a complete matching DDS mip chain in a separate copy; the source BNTX file is not modified.",
     },
     entries,
     warnings,

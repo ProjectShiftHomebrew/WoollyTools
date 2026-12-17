@@ -89,7 +89,7 @@ function extractionUi(target = "wiiu") {
 }
 function readTrackedExtraction() {
   try {
-    const job = JSON.parse(localStorage.getItem(ACTIVE_EXTRACTION_STORAGE_KEY) || "null");
+    const job = JSON.parse(sessionStorage.getItem(ACTIVE_EXTRACTION_STORAGE_KEY) || "null");
     return job && /^[a-f0-9]{48}$/.test(job.jobId) ? job : null;
   } catch {
     return null;
@@ -97,7 +97,7 @@ function readTrackedExtraction() {
 }
 function saveTrackedExtraction(job) {
   try {
-    localStorage.setItem(ACTIVE_EXTRACTION_STORAGE_KEY, JSON.stringify(job));
+    sessionStorage.setItem(ACTIVE_EXTRACTION_STORAGE_KEY, JSON.stringify(job));
     return true;
   } catch {
     return false;
@@ -112,7 +112,7 @@ function clearTrackedExtraction(jobId) {
   const current = readTrackedExtraction();
   if (current?.jobId !== jobId) return;
   try {
-    localStorage.removeItem(ACTIVE_EXTRACTION_STORAGE_KEY);
+    sessionStorage.removeItem(ACTIVE_EXTRACTION_STORAGE_KEY);
   } catch {
     // The active extraction still runs on the server if browser storage is unavailable.
   }

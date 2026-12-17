@@ -9,6 +9,7 @@ class NoCacheHandler(SimpleHTTPRequestHandler):
         "/studio-portal/portal.css",
         "/studio-portal/portal.js",
         "/downloads/WoollyTools-Studio.html",
+        "/CREDITS.md",
         "/update-checker/index.html",
         "/switch-toolbox/index.html",
         "/coming-soon.html",

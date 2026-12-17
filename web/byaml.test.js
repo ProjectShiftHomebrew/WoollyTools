@@ -17,7 +17,8 @@ function makeByaml(littleEndian, valueType = 0xd1, value = 42) {
 
   view.setUint32(36, littleEndian ? (1 << 8) | 0xc1 : (0xc1 << 24) | 1, littleEndian);
   view.setUint32(40, littleEndian ? valueType << 24 : valueType, littleEndian);
-  view.setUint32(44, value, littleEndian);
+  if (valueType === 0xd2) view.setFloat32(44, value, littleEndian);
+  else view.setUint32(44, value, littleEndian);
   return bytes;
 }
 
@@ -70,6 +71,20 @@ test("keeps the optional path header while rebuilding a path-free BYAML", () => 
   assert.deepEqual({ ...parsed.root }, { key: "value" });
 });
 
+test("preserves BYAML optimized string-array nodes when rebuilding", () => {
+  const original = encodeByaml({ labels: ["first", "second"] }, {
+    stringArrayPaths: [["labels"]],
+  });
+  const parsed = decodeByaml(original);
+  assert.deepEqual(parsed.root.labels, ["first", "second"]);
+  assert.deepEqual(parsed.stringArrayPaths, [["labels"]]);
+
+  parsed.root.labels[1] = "edited";
+  const reopened = decodeByaml(encodeByaml(parsed.root, parsed));
+  assert.deepEqual(reopened.root.labels, ["first", "edited"]);
+  assert.deepEqual(reopened.stringArrayPaths, [["labels"]]);
+});
+
 test("rebuilds BYAML path arrays and path-index references without data loss", () => {
   const paths = [[{
     position: [1.25, -2.5, 3],
@@ -113,6 +128,21 @@ test("preserves unsigned BYAML scalar types with explicit typed JSON wrappers", 
   const rebuilt = decodeByaml(encodeByaml(parsed.root, parsed));
   assert.deepEqual(rebuilt.root.count, { $byamlType: "uinteger", value: 42 });
 });
+
+for (const byteOrder of ["little-endian", "big-endian"]) {
+  test(`preserves integer-valued BYAML floats when editing in ${byteOrder}`, () => {
+    const littleEndian = byteOrder === "little-endian";
+    const original = decodeByaml(makeByaml(littleEndian, 0xd2, 1));
+    assert.equal(original.root.count, 1);
+    assert.deepEqual(original.scalarTypeHints, [{ path: ["count"], type: 0xd2 }]);
+
+    original.root.count = 7;
+    const rebuilt = decodeByaml(encodeByaml(original.root, original));
+    assert.equal(rebuilt.root.count, 7);
+    assert.equal(rebuilt.scalarTypeHints[0].type, 0xd2);
+    assert.equal(rebuilt.byteOrder, byteOrder);
+  });
+}
 
 for (const byteOrder of ["little-endian", "big-endian"]) {
   test(`round-trips BYAML unsigned and 64-bit scalar types in ${byteOrder}`, () => {

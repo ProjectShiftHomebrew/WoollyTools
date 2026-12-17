@@ -113,8 +113,17 @@
         </section>
 
         <section id="merinoBsonEditor" class="merino-tool" hidden>
-          <div class="merino-tool-heading"><strong>Good-Feel BSON editor</strong><span>Edit supported BSON values as JSON. The v2/v3 version and byte order are preserved.</span></div>
+          <div class="merino-tool-heading"><strong>Good-Feel BSON editor</strong><span>Edit supported BSON values as JSON or replace binary values from local files. The v2/v3 version and byte order are preserved.</span></div>
           <textarea id="merinoBsonJson" spellcheck="false" aria-label="BSON JSON data"></textarea>
+          <div class="merino-bson-binary-tools">
+            <label for="merinoBsonBinaryMode">Binary preview
+              <select id="merinoBsonBinaryMode">
+                <option value="hex">Hexadecimal</option>
+                <option value="text">UTF-8 text</option>
+              </select>
+            </label>
+            <div id="merinoBsonBinaryPreviews" class="merino-bson-binary-previews" aria-live="polite"></div>
+          </div>
           <div class="merino-bson-actions">
             <input id="merinoImportJson" type="file" accept=".json,application/json" hidden>
             <button id="merinoImportJsonButton" type="button">Import JSON</button>

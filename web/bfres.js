@@ -151,7 +151,7 @@ function createGtx(bytes, dataStart, version) {
   return { filename, data: gtx };
 }
 
-function readGtxTexturePayload(input) {
+export function readGtxTexturePayload(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   ensureRange(bytes, 0, 32, "GTX header");
   if (decoder.decode(bytes.subarray(0, 4)) !== "Gfx2") {
@@ -201,6 +201,51 @@ function readGtxTexturePayload(input) {
 
   if (!surface || !image) throw new Error("Replacement GTX is missing its surface or image data.");
   return { surface, image, mipmaps: mipmaps || new Uint8Array() };
+}
+
+export function getBfresPngEncodingSettings(inputGtx) {
+  const { surface, image, mipmaps } = readGtxTexturePayload(inputGtx);
+  const format = {
+    0x31: { kind: "BC1", srgb: false },
+    0x431: { kind: "BC1", srgb: true },
+    0x32: { kind: "BC2", srgb: false },
+    0x432: { kind: "BC2", srgb: true },
+    0x33: { kind: "BC3", srgb: false },
+    0x433: { kind: "BC3", srgb: true },
+    0x34: { kind: "BC4", srgb: false },
+    0x35: { kind: "BC5", srgb: false },
+  }[surface[5]];
+  if (!format) {
+    if (surface[5] === 0x234 || surface[5] === 0x235) {
+      throw new Error("Signed BC4/BC5 PNG encoding is not supported; use a matching GTX replacement.");
+    }
+    throw new Error(`GX2 format 0x${surface[5].toString(16)} is not supported for PNG replacement.`);
+  }
+  if (surface[0] !== 1 || surface[3] !== 1) {
+    throw new Error("PNG replacement supports only non-array 2D BFRES textures.");
+  }
+  if (!surface[1] || !surface[2] || surface[1] > 16_384 || surface[2] > 16_384 ||
+      surface[1] * surface[2] > 16 * 1024 * 1024) {
+    throw new Error("The BFRES texture dimensions are invalid or exceed the PNG replacement limit.");
+  }
+  const maxMipCount = Math.floor(Math.log2(Math.max(surface[1], surface[2]))) + 1;
+  if (!surface[4] || surface[4] > Math.min(maxMipCount, 14)) {
+    throw new Error("The BFRES texture declares an unsupported mip count for its dimensions.");
+  }
+  if (surface[12] < 1 || surface[12] > 16) {
+    throw new Error("The BFRES texture uses an unsupported GX2 tile mode.");
+  }
+  if (surface[8] !== image.length || surface[10] !== mipmaps.length) {
+    throw new Error("The BFRES GTX payload sizes do not match its GX2 surface descriptor.");
+  }
+  return {
+    ...format,
+    width: surface[1],
+    height: surface[2],
+    mipCount: surface[4],
+    tileMode: surface[12],
+    swizzle: (surface[13] >>> 8) & 7,
+  };
 }
 
 /**

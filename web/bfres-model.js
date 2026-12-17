@@ -115,6 +115,17 @@ export function decodeGx2Attribute(view, offset, format) {
   }
 }
 
+function gx2AttributeByteLength(format) {
+  const sizes = new Map([
+    [0x00, 1], [0x04, 2], [0x0a, 4], [0x02, 2], [0x03, 2],
+    [0x07, 4], [0x08, 4], [0x0e, 8], [0x0f, 8], [0x05, 4],
+    [0x06, 4], [0x0b, 4], [0x0d, 8], [0x11, 12], [0x13, 16],
+  ]);
+  const size = sizes.get(format & 0xff);
+  if (!size) throw new Error(`Unsupported GX2 vertex attribute format 0x${format.toString(16)}.`);
+  return size;
+}
+
 function readBuffer(reader, offset) {
   const size = reader.u32(offset + 4);
   const stride = reader.u16(offset + 12);
@@ -150,10 +161,11 @@ function readAttribute(reader, vertexBuffer, name, components) {
   if (!attribute) return null;
   const buffer = vertexBuffer.buffers[attribute.bufferIndex];
   if (!buffer?.dataOffset) return null;
+  const elementBytes = gx2AttributeByteLength(attribute.format);
   const output = new Float32Array(vertexBuffer.vertexCount * components);
   for (let vertex = 0; vertex < vertexBuffer.vertexCount; vertex += 1) {
     const at = buffer.dataOffset + vertex * buffer.stride + attribute.offset;
-    if (at >= buffer.dataOffset + buffer.size) throw new Error(`Attribute ${name} reads past its vertex buffer.`);
+    if (at + elementBytes > buffer.dataOffset + buffer.size) throw new Error(`Attribute ${name} reads past its vertex buffer.`);
     const values = decodeGx2Attribute(reader.view, at, attribute.format);
     for (let component = 0; component < components; component += 1) {
       output[vertex * components + component] = values[component] ?? (component === 3 ? 1 : 0);
@@ -172,9 +184,11 @@ function readIndices(reader, meshOffset, vertexCount) {
   const firstVertex = reader.u32(meshOffset + 24);
   if (indexCount > MAX_INDICES) throw new Error("A BFRES mesh exceeds the browser index limit.");
   const buffer = readBuffer(reader, bufferOffset);
+  if (!buffer.dataOffset) throw new Error("A BFRES mesh has no index buffer data.");
   const size = indexFormat === 1 || indexFormat === 9 ? 4 : 2;
   const littleEndian = indexFormat === 0 || indexFormat === 1;
-  const count = Math.min(indexCount, Math.floor(buffer.size / size));
+  if (buffer.size < indexCount * size) throw new Error("A BFRES mesh index buffer is shorter than its declared index count.");
+  const count = indexCount;
   const raw = new Uint32Array(count);
   for (let index = 0; index < count; index += 1) {
     const at = buffer.dataOffset + index * size;
@@ -472,6 +486,10 @@ export function readBfresModels(input) {
   if (reader.magic(0) !== "FRES") throw new Error("This file does not have a BFRES FRES header.");
   if (reader.u16(8) !== 0xfeff) throw new Error("Only big-endian Wii U BFRES models are supported by this viewer.");
   const version = reader.u32(4);
+  const majorVersion = version >>> 24;
+  if (majorVersion !== 2 && majorVersion !== 3) {
+    throw new Error(`Wii U BFRES model versions 2.x and 3.x are supported; version ${majorVersion}.x is not.`);
+  }
   const modelGroup = reader.rel(0x20);
   if (!modelGroup) return { version, models: [], warnings: [] };
   const modelCount = reader.u32(modelGroup + 4);

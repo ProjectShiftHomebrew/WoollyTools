@@ -3,10 +3,13 @@ import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 import { bfresModelsToObj, decodeGx2Attribute, readBfresModels } from "./bfres-model.js";
+import { bfresModelsToGlb } from "./glb-export.js";
 import { orbitViewProjection, shapeColor, triangleEdges } from "./bfres-model-viewer.js";
 
 const YWW = new URL("../../../generated-artifacts/nonbin-repairs/recovered-containers/Yoshi's Woolly World/Yoshi's Woolly World [AYCE0101]/content/", import.meta.url);
+const allowLocalGameFixtures = process.env.WOOLLYTOOLS_ENABLE_GAME_FIXTURE_TESTS === "1";
 const sample = (path) => {
+  if (!allowLocalGameFixtures) return null;
   const url = new URL(path, YWW);
   return existsSync(url) ? readFileSync(url) : null;
 };
@@ -66,6 +69,26 @@ test("reads the YWW EN002 enemy models with rigid and smooth skinning", { skip: 
   assert.equal(vertices, body.shapes.reduce((sum, shape) => sum + shape.vertexCount, 0));
   assert.equal(faces, body.shapes.reduce((sum, shape) => sum + shape.triangleCount, 0));
   assert.match(obj, /^usemtl eye_MT$/m);
+});
+
+test("exports the real YWW EN002 model as a self-contained GLB", { skip: !en002 && "YWW dump not present" }, () => {
+  const parsed = readBfresModels(en002);
+  const model = parsed.models[0];
+  const bytes = bfresModelsToGlb(parsed, { modelName: model.name });
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  assert.equal(view.getUint32(0, true), 0x46546c67);
+  assert.equal(view.getUint32(4, true), 2);
+  assert.equal(view.getUint32(8, true), bytes.length);
+  const jsonLength = view.getUint32(12, true);
+  assert.equal(view.getUint32(16, true), 0x4e4f534a);
+  const gltf = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)).trim());
+  assert.equal(gltf.asset.version, "2.0");
+  assert.equal(gltf.meshes[0].primitives.length, model.shapes.length);
+  assert.ok(gltf.accessors.length >= model.shapes.length * 2);
+  assert.ok(gltf.buffers[0].byteLength > 0);
+  const binHeader = 20 + jsonLength;
+  assert.equal(view.getUint32(binHeader + 4, true), 0x004e4942);
+  assert.equal(binHeader + 8 + view.getUint32(binHeader, true), bytes.length);
 });
 
 const stage = sample("stage/testmap020/testmap020.bfres");

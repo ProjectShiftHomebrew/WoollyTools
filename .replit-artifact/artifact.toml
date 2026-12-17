@@ -1,0 +1,84 @@
+kind = "web"
+previewPath = "/"
+title = "WoollyTools"
+description = "A browser-based GFA archive workshop that uses the supplied Rust gfarch engine compiled to WebAssembly to extract and build archives locally."
+version = "1.0.0"
+id = "artifacts/woollytools"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 25249
+
+[services.development]
+run = "pnpm --filter @workspace/woollytools run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/woollytools", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/woollytools/dist/public"
+
+[[services.production.rewrites]]
+from = "/private/develop/ywwgme"
+to = "/private/develop/ywwgme/index.html"
+
+[[services.production.rewrites]]
+from = "/private/develop/ywwgme/"
+to = "/private/develop/ywwgme/index.html"
+
+[[services.production.rewrites]]
+from = "/private/develop/ywwgame"
+to = "/private/develop/ywwgame/index.html"
+
+[[services.production.rewrites]]
+from = "/private/develop/ywwgame/"
+to = "/private/develop/ywwgame/index.html"
+
+[[services.production.rewrites]]
+from = "/switch-toolbox"
+to = "/switch-toolbox/index.html"
+
+[[services.production.rewrites]]
+from = "/switch-toolbox/"
+to = "/switch-toolbox/index.html"
+
+[[services.production.rewrites]]
+from = "/update-checker"
+to = "/update-checker/index.html"
+
+[[services.production.rewrites]]
+from = "/update-checker/"
+to = "/update-checker/index.html"
+
+[[services.production.rewrites]]
+from = "/merino"
+to = "/merino/index.html"
+
+[[services.production.rewrites]]
+from = "/merino/"
+to = "/merino/index.html"
+
+[[services.production.rewrites]]
+from = "/miyamoto"
+to = "/miyamoto/index.html"
+
+[[services.production.rewrites]]
+from = "/miyamoto/"
+to = "/miyamoto/index.html"
+
+[[services.production.rewrites]]
+from = "/spotlight"
+to = "/spotlight/index.html"
+
+[[services.production.rewrites]]
+from = "/spotlight/"
+to = "/spotlight/index.html"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "25249"
+BASE_PATH = "/"

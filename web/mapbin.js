@@ -380,6 +380,7 @@ class MapbinWriter {
 
   fixedString(value, length, label) {
     if (typeof value !== "string") throw new Error(`${label} must be text.`);
+    if (value.includes("\0")) throw new Error(`${label} cannot contain a null character.`);
     const encoded = encoder.encode(value);
     if (encoded.length > length) throw new Error(`${label} exceeds its ${length}-byte limit.`);
     this.ensure(length);
@@ -448,8 +449,11 @@ function versioned(writer, version, threshold, value, writeValue, label) {
 }
 
 function addType(table, value, label) {
-  if (value && typeof value === "object" && Number.isInteger(value.unresolvedIndex)
-      && value.unresolvedIndex >= 0 && value.unresolvedIndex <= 0xffffffff) {
+  if (value && typeof value === "object" && Object.hasOwn(value, "unresolvedIndex")) {
+    if (!Number.isInteger(value.unresolvedIndex) || value.unresolvedIndex < 0 ||
+        value.unresolvedIndex >= table.length) {
+      throw new Error(`${label} refers to unresolved MAPBIN table index ${String(value.unresolvedIndex)}; rebuild is refused to avoid writing a broken reference.`);
+    }
     return value.unresolvedIndex;
   }
   if (typeof value !== "string") throw new Error(`${label} must be text.`);

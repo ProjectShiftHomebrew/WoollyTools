@@ -43,11 +43,7 @@ function writeBlockHeader(view, bytes, offset, type, payloadSize) {
   view.setUint32(offset + 28, 0, false);
 }
 
-/**
- * Reads Wii U BFLIM image headers and wraps supported GX2 image payloads in a
- * minimal GFD container understood by the included GTX Extractor decoder.
- */
-export function extractBflim(input) {
+function parseWiiUBflim(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   if (bytes.length < 0x28 + 20) throw new Error("The BFLIM file is too small.");
 
@@ -101,6 +97,32 @@ export function extractBflim(input) {
   }
   requireRange(bytes, 0, imageDataSize, "image pixels");
 
+  return {
+    bytes,
+    view,
+    headerOffset,
+    imageOffset,
+    imageHeaderSize,
+    declaredSize,
+    width,
+    height,
+    alignment,
+    formatId,
+    flags,
+    tileMode,
+    swizzle,
+    format,
+    imageDataSize,
+  };
+}
+
+/**
+ * Reads Wii U BFLIM image headers and wraps supported GX2 image payloads in a
+ * minimal GFD container understood by the included GTX Extractor decoder.
+ */
+export function extractBflim(input) {
+  const texture = parseWiiUBflim(input);
+  const { bytes, width, height, alignment, formatId, format, tileMode, swizzle, imageDataSize } = texture;
   const imageData = bytes.subarray(0, imageDataSize);
   const surfacePayloadSize = 156;
   const surfaceBlockOffset = 32;
@@ -144,4 +166,106 @@ export function extractBflim(input) {
       alphaOnly: Boolean(format.alphaOnly),
     },
   };
+}
+
+function readEncodedGtxImage(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.length < 32 || textDecoder.decode(bytes.subarray(0, 4)) !== "Gfx2") {
+    throw new Error("The BC1 encoder did not return a valid GTX/GFD texture.");
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const headerSize = view.getUint32(4, false);
+  if (headerSize < 32 || headerSize > bytes.length) {
+    throw new Error("The encoded GTX header size is invalid.");
+  }
+  const majorVersion = view.getUint32(8, false);
+  const minorVersion = view.getUint32(12, false);
+  const legacyLayout = majorVersion === 6 && minorVersion === 0;
+  if (!legacyLayout && ![6, 7].includes(majorVersion)) {
+    throw new Error("The encoded GTX uses an unsupported GFD version.");
+  }
+  const surfaceBlockType = legacyLayout ? 0x0a : 0x0b;
+  const imageBlockType = legacyLayout ? 0x0b : 0x0c;
+
+  let surface = null;
+  let image = null;
+  for (let offset = headerSize; offset < bytes.length;) {
+    requireRange(bytes, offset, 32, "encoded GTX block header");
+    if (textDecoder.decode(bytes.subarray(offset, offset + 4)) !== "BLK{") {
+      throw new Error("The encoded GTX contains an invalid block header.");
+    }
+    const blockHeaderSize = view.getUint32(offset + 4, false);
+    const blockType = view.getUint32(offset + 16, false);
+    const payloadSize = view.getUint32(offset + 20, false);
+    if (blockHeaderSize < 32) throw new Error("The encoded GTX block header size is invalid.");
+    const payloadOffset = offset + blockHeaderSize;
+    requireRange(bytes, payloadOffset, payloadSize, "encoded GTX block data");
+    if (blockType === surfaceBlockType) {
+      if (surface) throw new Error("The encoded GTX contains more than one texture surface.");
+      requireRange(bytes, payloadOffset, 64, "encoded GTX GX2 surface");
+      surface = {
+        dimension: view.getUint32(payloadOffset, false),
+        width: view.getUint32(payloadOffset + 4, false),
+        height: view.getUint32(payloadOffset + 8, false),
+        depth: view.getUint32(payloadOffset + 12, false),
+        mipCount: view.getUint32(payloadOffset + 16, false),
+        format: view.getUint32(payloadOffset + 20, false),
+        tileMode: view.getUint32(payloadOffset + 48, false),
+        swizzle: view.getUint32(payloadOffset + 52, false),
+        alignment: view.getUint32(payloadOffset + 56, false),
+        imageSize: view.getUint32(payloadOffset + 32, false),
+      };
+    } else if (blockType === imageBlockType) {
+      if (image) throw new Error("The encoded GTX contains more than one base image payload.");
+      image = bytes.subarray(payloadOffset, payloadOffset + payloadSize);
+    }
+    offset = payloadOffset + payloadSize;
+  }
+  if (!surface || !image) throw new Error("The encoded GTX is missing its GX2 surface or image payload.");
+  if (!surface.imageSize || image.length !== surface.imageSize) {
+    throw new Error("The encoded GTX image payload size does not match its GX2 surface.");
+  }
+  return { image, surface };
+}
+
+/**
+ * Replaces the pixels in a Wii U BFLIM using a GTX payload produced with the
+ * original GX2 tile settings. Only BC1 linear and sRGB BFLIMs are encodable.
+ */
+export function replaceBflimTextureFromRgba(input, rgba, encodedGtx) {
+  const texture = parseWiiUBflim(input);
+  if (![12, 21].includes(texture.formatId)) {
+    throw new Error(
+      `Wii U BFLIM ${texture.format.name} PNG replacement is not supported; only BC1 and BC1 sRGB can be re-encoded.`,
+    );
+  }
+  const pixels = rgba instanceof Uint8Array ? rgba : new Uint8Array(rgba || 0);
+  const expected = texture.width * texture.height * 4;
+  if (!Number.isSafeInteger(expected) || pixels.length !== expected) {
+    throw new Error(`PNG pixels must contain exactly ${texture.width} × ${texture.height} RGBA pixels.`);
+  }
+
+  const encoded = readEncodedGtxImage(encodedGtx);
+  const expectedFormat = texture.format.gx2;
+  if (encoded.surface.dimension !== 1 || encoded.surface.depth !== 1 ||
+      encoded.surface.width !== texture.width || encoded.surface.height !== texture.height ||
+      encoded.surface.mipCount !== 1 || encoded.surface.format !== expectedFormat ||
+      encoded.surface.tileMode !== texture.tileMode ||
+      (encoded.surface.swizzle & 0x700) !== texture.swizzle) {
+    throw new Error("The encoded GTX must match the BFLIM dimensions, BC1 format, mip count, tile mode, and swizzle.");
+  }
+
+  const newLength = encoded.image.length + texture.bytes.length - texture.imageDataSize;
+  if (!Number.isSafeInteger(newLength) || newLength > 0xffffffff) {
+    throw new Error("The rebuilt BFLIM exceeds the format's 32-bit file-size limit.");
+  }
+  const output = new Uint8Array(newLength);
+  output.set(encoded.image, 0);
+  output.set(texture.bytes.subarray(texture.imageDataSize), encoded.image.length);
+
+  const outputView = new DataView(output.buffer);
+  const outputHeaderOffset = output.length - 0x28;
+  outputView.setUint32(outputHeaderOffset + 12, output.length, false);
+  outputView.setUint32(output.length - 4, encoded.image.length, false);
+  return output;
 }

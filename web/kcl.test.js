@@ -5,6 +5,7 @@ import {
   isKcl, kclSummary, kclToObj, kclTriangles, kclToViewerModel, objToKclTriangles, queryKclPoint, readKcl, remapKclFlags,
   triangleIntersectsBox, writeKcl,
 } from "./kcl.js";
+import { inspectSwitchFile } from "./switch-toolbox-browser.js";
 
 function terrain(size = 24, step = 40) {
   const height = (x, z) => Math.sin(x * 0.7) * 30 + Math.cos(z * 0.45) * 20 + x * 3;
@@ -82,10 +83,78 @@ test("KCL OBJ export re-imports with the same flags, and flags can be remapped i
   assert.equal(kclToViewerModel(after).shapes.length, 3);
 });
 
+test("OBJ quads triangulate and rebuild into queryable KCL geometry", () => {
+  const obj = [
+    "o Flag_0x002a",
+    "v -40 0 -30",
+    "v 60 0 -30",
+    "v 60 0 70",
+    "v -40 0 70",
+    "f -4 -3 -2 -1",
+  ].join("\n");
+  const triangles = objToKclTriangles(obj);
+  assert.equal(triangles.length, 2);
+  assert.deepEqual(triangles.map(({ flags }) => flags), [0x2a, 0x2a]);
+  const { bytes, triangleCount } = writeKcl(triangles, { littleEndian: true });
+  assert.equal(triangleCount, 2);
+  const reopened = readKcl(bytes);
+  assert.deepEqual(reopened.warnings, []);
+  assertSameTriangles(kclTriangles(reopened), triangles);
+  triangles.forEach((triangle, index) => {
+    const hit = queryKclPoint(bytes, reopened, centroid(triangle.vertices));
+    assert.ok(hit, `triangle ${index} centroid is inside the collision bounds`);
+    const model = reopened.models[hit.model];
+    assert.ok(hit.prisms.some((prism) => model.prisms[prism].globalIndex === index), `triangle ${index} is referenced by the point query`);
+  });
+});
+
+test("an imported six-face OBJ box rebuilds into queryable collision prisms", () => {
+  const obj = [
+    "o Flag_0x0042",
+    "v 0 0 0",
+    "v 10 0 0",
+    "v 10 10 0",
+    "v 0 10 0",
+    "v 0 0 10",
+    "v 10 0 10",
+    "v 10 10 10",
+    "v 0 10 10",
+    "f 1 4 3 2",
+    "f 5 6 7 8",
+    "f 1 2 6 5",
+    "f 4 8 7 3",
+    "f 1 5 8 4",
+    "f 2 3 7 6",
+  ].join("\n");
+  const source = objToKclTriangles(obj);
+  assert.equal(source.length, 12);
+  assert.ok(source.every((triangle) => triangle.flags === 0x42));
+
+  const rebuilt = writeKcl(source, { littleEndian: true });
+  const reopened = readKcl(rebuilt.bytes);
+  assert.deepEqual(reopened.warnings, []);
+  assertSameTriangles(kclTriangles(reopened), source);
+  source.forEach((triangle, index) => {
+    const hit = queryKclPoint(rebuilt.bytes, reopened, centroid(triangle.vertices));
+    assert.ok(hit, `box face triangle ${index} is reachable through collision queries`);
+    const model = reopened.models[hit.model];
+    assert.ok(hit.prisms.some((prism) => model.prisms[prism].globalIndex === index));
+  });
+});
+
+test("KCL inspection discloses synthetic-only real-file coverage", async () => {
+  const { bytes } = writeKcl(terrain(2));
+  const inspected = await inspectSwitchFile(bytes, "synthetic.kcl");
+  assert.equal(inspected.format, "KCL collision");
+  assert.match(inspected.metadata.note, /real-file game compatibility is not verified/i);
+});
+
 test("Triangle/box overlap and input validation", () => {
   assert.ok(triangleIntersectsBox([[0, 0, 0], [10, 0, 0], [0, 10, 0]], [-1, -1, -1], 2));
   assert.ok(!triangleIntersectsBox([[0, 0, 0], [10, 0, 0], [0, 10, 0]], [6, 6, -1], 2));
   assert.ok(triangleIntersectsBox([[-50, 5, -50], [50, 5, -50], [0, 5, 50]], [-1, 4, -1], 2));
   assert.throws(() => objToKclTriangles("v 0 0 0\n"), /no faces/);
+  assert.throws(() => objToKclTriangles("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1oops 2 3"), /invalid OBJ face/i);
+  assert.throws(() => writeKcl([{ vertices: [[0, 0, 0], [1, 0, 0], [0, Infinity, 0]], flags: 0 }]), /finite 3D vertices/i);
   assert.throws(() => readKcl(new Uint8Array(64)), /not a KCL/);
 });

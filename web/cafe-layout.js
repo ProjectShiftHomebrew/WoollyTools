@@ -292,7 +292,62 @@ function parseBflytPaneSummary(sections, littleEndian) {
       panes[panes.length - 1].shadowItalic = floats(156, 1)[0];
     }
   }
-  return { panes, paneSectionsSkipped: skippedPaneSections.length };
+  let hasHierarchyMarkers = false;
+  let hierarchyValid = true;
+  let lastPaneSectionIndex = null;
+  const parentStack = [];
+  const hierarchyEntries = [];
+  for (const section of sections) {
+    if (section.signature === "pas1") {
+      hasHierarchyMarkers = true;
+      if (lastPaneSectionIndex === null) {
+        hierarchyValid = false;
+        break;
+      }
+      parentStack.push(lastPaneSectionIndex);
+      continue;
+    }
+    if (section.signature === "pae1") {
+      hasHierarchyMarkers = true;
+      if (!parentStack.length) {
+        hierarchyValid = false;
+        break;
+      }
+      parentStack.pop();
+      lastPaneSectionIndex = null;
+      continue;
+    }
+    if (!paneTypes.has(section.signature)) continue;
+    const pane = panes.find((entry) => entry.sectionIndex === section.sectionIndex);
+    if (!pane) continue;
+    hierarchyEntries.push({
+      sectionIndex: pane.sectionIndex,
+      parentSectionIndex: parentStack.at(-1) ?? null,
+      depth: parentStack.length,
+      childSectionIndices: [],
+    });
+    lastPaneSectionIndex = pane.sectionIndex;
+  }
+  if (parentStack.length) hierarchyValid = false;
+  if (skippedPaneSections.length) hierarchyValid = false;
+  if (hierarchyValid && hasHierarchyMarkers) {
+    const entriesBySection = new Map(hierarchyEntries.map((entry) => [entry.sectionIndex, entry]));
+    for (const entry of hierarchyEntries) {
+      if (entry.parentSectionIndex !== null) {
+        entriesBySection.get(entry.parentSectionIndex)?.childSectionIndices.push(entry.sectionIndex);
+      }
+    }
+  }
+  return {
+    panes,
+    paneSectionsSkipped: skippedPaneSections.length,
+    paneHierarchyStatus: !hasHierarchyMarkers
+      ? "not-encoded"
+      : hierarchyValid
+        ? "supported"
+        : "unavailable",
+    paneHierarchy: hasHierarchyMarkers && hierarchyValid ? hierarchyEntries : null,
+  };
 }
 
 export function updateBflytPaneInspector(paneData, sectionIndex, edits) {
@@ -382,6 +437,119 @@ export function updateBflytPaneInspector(paneData, sectionIndex, edits) {
   }
   Object.assign(pane, edits);
   return pane;
+}
+
+export function updateBflytPaneTree(paneData, operation) {
+  let panes = paneData?.panes;
+  const hierarchy = paneData?.paneHierarchy;
+  if (!Array.isArray(panes) || !panes.length || !Array.isArray(hierarchy) ||
+      hierarchy.length !== panes.length || !operation || typeof operation !== "object") {
+    throw new Error("BFLYT pane-tree editing requires a complete, recognized pane hierarchy.");
+  }
+  const paneById = new Map(panes.map((pane) => [pane.sectionIndex, pane]));
+  if (paneById.size !== panes.length || panes.some((pane) => !Number.isInteger(pane.sectionIndex))) {
+    throw new Error("BFLYT pane-tree editing requires unique pane identifiers.");
+  }
+  const nodeById = new Map(hierarchy.map((entry) => [entry.sectionIndex, {
+    ...entry,
+    childSectionIndices: [...entry.childSectionIndices],
+  }]));
+  if (nodeById.size !== panes.length || [...nodeById.values()].some((entry) => !paneById.has(entry.sectionIndex))) {
+    throw new Error("BFLYT pane hierarchy does not match its decoded panes.");
+  }
+  const roots = hierarchy.filter((entry) => entry.parentSectionIndex === null).map((entry) => entry.sectionIndex);
+  const visited = new Set();
+  const visit = (id, expectedParent = null) => {
+    const node = nodeById.get(id);
+    if (!node || visited.has(id) || node.parentSectionIndex !== expectedParent) {
+      throw new Error("BFLYT pane hierarchy contains invalid parents or cycles.");
+    }
+    visited.add(id);
+    for (const child of node.childSectionIndices) visit(child, id);
+  };
+  for (const root of roots) visit(root);
+  if (visited.size !== panes.length) throw new Error("BFLYT pane hierarchy is incomplete.");
+
+  const selectedId = operation.sectionIndex;
+  if (!paneById.has(selectedId)) throw new Error("Select an available BFLYT pane to edit its tree.");
+  if (operation.type === "add") {
+    const sourcePane = paneById.get(selectedId);
+    let newId = -1;
+    while (paneById.has(newId)) newId -= 1;
+    const newPane = {
+      ...structuredClone(sourcePane),
+      sectionIndex: newId,
+      sourceSectionIndex: sourcePane.sourceSectionIndex ?? sourcePane.sectionIndex,
+      name: `${sourcePane.name || sourcePane.type} Copy`,
+    };
+    panes = [...panes, newPane];
+    paneById.set(newId, newPane);
+    const parent = nodeById.get(selectedId);
+    parent.childSectionIndices.push(newId);
+    nodeById.set(newId, {
+      sectionIndex: newId,
+      parentSectionIndex: selectedId,
+      depth: parent.depth + 1,
+      childSectionIndices: [],
+    });
+  } else if (operation.type === "remove") {
+    const parentId = nodeById.get(selectedId).parentSectionIndex;
+    const removeIds = new Set();
+    const collect = (id) => {
+      removeIds.add(id);
+      for (const child of nodeById.get(id).childSectionIndices) collect(child);
+    };
+    collect(selectedId);
+    if (removeIds.size === panes.length) throw new Error("A BFLYT must keep at least one recognized pane.");
+    if (parentId === null) roots.splice(roots.indexOf(selectedId), 1);
+    else {
+      const siblings = nodeById.get(parentId).childSectionIndices;
+      siblings.splice(siblings.indexOf(selectedId), 1);
+    }
+    for (const id of removeIds) nodeById.delete(id);
+    panes = panes.filter((pane) => !removeIds.has(pane.sectionIndex));
+  } else if (operation.type === "reparent") {
+    const newParentId = operation.parentSectionIndex;
+    if (newParentId !== null && !nodeById.has(newParentId)) {
+      throw new Error("Choose an available BFLYT parent pane.");
+    }
+    const subtreeIds = new Set();
+    const collect = (id) => {
+      subtreeIds.add(id);
+      for (const child of nodeById.get(id).childSectionIndices) collect(child);
+    };
+    collect(selectedId);
+    if (newParentId !== null && subtreeIds.has(newParentId)) {
+      throw new Error("A BFLYT pane cannot be parented to itself or one of its descendants.");
+    }
+    const node = nodeById.get(selectedId);
+    if (node.parentSectionIndex === null) roots.splice(roots.indexOf(selectedId), 1);
+    else {
+      const oldSiblings = nodeById.get(node.parentSectionIndex).childSectionIndices;
+      oldSiblings.splice(oldSiblings.indexOf(selectedId), 1);
+    }
+    node.parentSectionIndex = newParentId;
+    if (newParentId === null) roots.push(selectedId);
+    else nodeById.get(newParentId).childSectionIndices.push(selectedId);
+  } else {
+    throw new Error("Choose a supported BFLYT pane-tree action.");
+  }
+
+  const rebuiltHierarchy = [];
+  const append = (id, parentSectionIndex = null, depth = 0) => {
+    const node = nodeById.get(id);
+    node.parentSectionIndex = parentSectionIndex;
+    node.depth = depth;
+    rebuiltHierarchy.push({
+      sectionIndex: id,
+      parentSectionIndex,
+      depth,
+      childSectionIndices: [...node.childSectionIndices],
+    });
+    for (const child of node.childSectionIndices) append(child, id, depth + 1);
+  };
+  for (const root of roots) append(root);
+  return { panes, paneHierarchy: rebuiltHierarchy };
 }
 
 /**
@@ -507,7 +675,7 @@ export function extractCafeSections(input, expectedMagic) {
   };
 }
 
-export function encodeBflytPaneEdits(input, editedPanes) {
+function encodeBflytPaneEditsInPlace(input, editedPanes) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   const parsed = extractCafeSections(bytes, "BFLYT");
   const sourcePanes = parsed.metadata.panes || [];
@@ -686,6 +854,334 @@ export function encodeBflytPaneEdits(input, editedPanes) {
     }
   }
   return output;
+}
+
+function stageBflytStringRelocations(input, parsed, editedPanes) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const littleEndian = parsed.metadata.byteOrder === "little-endian";
+  const sectionSources = parsed.entries.filter((entry) => Number.isInteger(entry.sectionIndex));
+  const sections = sectionSources.map((section) => section.data.slice());
+  const sourcePanes = parsed.metadata.panes || [];
+  for (let index = 0; index < sourcePanes.length; index += 1) {
+    const source = sourcePanes[index];
+    const pane = editedPanes[index];
+    if (pane.type !== "txt1") continue;
+    const section = sections[source.sectionIndex];
+    if (!section) throw new Error(`BFLYT pane ${index} has no source section.`);
+    const append = (content, alignment = 1) => {
+      const current = sections[source.sectionIndex];
+      const padding = (alignment - (current.length % alignment)) % alignment;
+      const offset = current.length + padding;
+      const expanded = new Uint8Array(offset + content.length);
+      expanded.set(current);
+      expanded.set(content, offset);
+      sections[source.sectionIndex] = expanded;
+      return offset;
+    };
+    if (pane.text !== source.text) {
+      if (typeof pane.text !== "string" || pane.text.includes("\0")) {
+        throw new Error(`BFLYT pane ${index} text must be a null-free string on a txt1 pane.`);
+      }
+      const lengthBytes = (pane.text.length + 1) * 2;
+      if (lengthBytes > 0xffff) {
+        throw new Error(`BFLYT pane ${index} text exceeds the unsigned 16-bit length limit.`);
+      }
+      const restrictedLength = Boolean(section[94] & 0x02);
+      if (restrictedLength && lengthBytes > source.maxTextLengthBytes) {
+        throw new Error(`BFLYT pane ${index} text exceeds its restricted text capacity.`);
+      }
+      const textBytes = new Uint8Array(lengthBytes);
+      const textView = new DataView(textBytes.buffer);
+      for (let character = 0; character < pane.text.length; character += 1) {
+        textView.setUint16(character * 2, pane.text.charCodeAt(character), littleEndian);
+      }
+      try {
+        new TextDecoder(littleEndian ? "utf-16le" : "utf-16be", { fatal: true }).decode(textBytes);
+      } catch {
+        throw new Error(`BFLYT pane ${index} text contains invalid UTF-16.`);
+      }
+      const offset = append(textBytes, 2);
+      const updated = sections[source.sectionIndex];
+      const updatedView = new DataView(updated.buffer, updated.byteOffset, updated.byteLength);
+      updatedView.setUint32(100, offset, littleEndian);
+      updatedView.setUint16(84, lengthBytes, littleEndian);
+      if (!restrictedLength) updatedView.setUint16(86, lengthBytes, littleEndian);
+    }
+    if (pane.textBoxName !== source.textBoxName) {
+      if (typeof pane.textBoxName !== "string" || pane.textBoxName.includes("\0")) {
+        throw new Error(`BFLYT pane ${index} text-box name must be a null-free string on a txt1 pane.`);
+      }
+      const encoded = new TextEncoder().encode(pane.textBoxName);
+      if (new TextDecoder("utf-8", { fatal: true }).decode(encoded) !== pane.textBoxName) {
+        throw new Error(`BFLYT pane ${index} text-box name contains invalid UTF-8.`);
+      }
+      const nameBytes = new Uint8Array(encoded.length + 1);
+      nameBytes.set(encoded);
+      const offset = append(nameBytes);
+      const updated = sections[source.sectionIndex];
+      new DataView(updated.buffer, updated.byteOffset, updated.byteLength).setUint32(128, offset, littleEndian);
+    }
+  }
+
+  const chunks = [bytes.slice(0, parsed.metadata.headerSize)];
+  let declaredSize = chunks[0].length;
+  for (let index = 0; index < sectionSources.length; index += 1) {
+    const section = sections[index];
+    if (section.length > 0xffffffff) throw new Error("A rebuilt BFLYT section exceeds the unsigned 32-bit size limit.");
+    new DataView(section.buffer, section.byteOffset, section.byteLength).setUint32(4, section.length, littleEndian);
+    chunks.push(section);
+    declaredSize += section.length;
+  }
+  const trailing = parsed.entries.find((entry) => entry.signature === "trailing");
+  if (trailing) {
+    chunks.push(trailing.data);
+    declaredSize += trailing.data.length;
+  }
+  const outsideDeclaredBytes = bytes.subarray(parsed.metadata.declaredFileSize);
+  if (outsideDeclaredBytes.length) chunks.push(outsideDeclaredBytes);
+  if (declaredSize > 0xffffffff || declaredSize > 512 * 1024 * 1024) {
+    throw new Error("Rebuilt BFLYT exceeds the supported file-size limit.");
+  }
+  const output = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+  let cursor = 0;
+  for (const chunk of chunks) {
+    output.set(chunk, cursor);
+    cursor += chunk.length;
+  }
+  new DataView(output.buffer, output.byteOffset, output.byteLength).setUint32(12, declaredSize, littleEndian);
+  return output;
+}
+
+function encodeBflytPaneTree(input, parsed, treeData) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const sourcePanes = parsed.metadata.panes || [];
+  const panes = treeData.panes;
+  const hierarchy = treeData.paneHierarchy;
+  if (parsed.metadata.paneHierarchyStatus === "unavailable" || parsed.metadata.paneSectionsSkipped) {
+    throw new Error("BFLYT pane-tree edits are unsafe while pane markers or pane sections are ambiguous.");
+  }
+  if (parsed.entries.some((entry) =>
+    (entry.signature === "pas1" || entry.signature === "pae1") && entry.size !== 8)) {
+    throw new Error("BFLYT pane markers contain additional bytes that cannot be rebuilt safely.");
+  }
+  if (!Array.isArray(panes) || !panes.length || !Array.isArray(hierarchy) ||
+      panes.length !== hierarchy.length) {
+    throw new Error("BFLYT pane-tree edits require one valid hierarchy entry per pane.");
+  }
+  const sourceById = new Map(sourcePanes.map((pane) => [pane.sectionIndex, pane]));
+  const paneById = new Map(panes.map((pane) => [pane.sectionIndex, pane]));
+  const hierarchyById = new Map(hierarchy.map((entry) => [entry.sectionIndex, entry]));
+  if (paneById.size !== panes.length || hierarchyById.size !== panes.length ||
+      panes.some((pane) => !hierarchyById.has(pane.sectionIndex))) {
+    throw new Error("BFLYT pane-tree edits contain duplicate or missing pane identifiers.");
+  }
+  const roots = hierarchy.filter((entry) => entry.parentSectionIndex === null);
+  const orderedIds = [];
+  const visiting = new Set();
+  const visited = new Set();
+  const visit = (entry, expectedParent = null) => {
+    if (!entry || entry.parentSectionIndex !== expectedParent || visiting.has(entry.sectionIndex) ||
+        visited.has(entry.sectionIndex)) {
+      throw new Error("BFLYT pane hierarchy contains invalid parents or cycles.");
+    }
+    visiting.add(entry.sectionIndex);
+    visited.add(entry.sectionIndex);
+    orderedIds.push(entry.sectionIndex);
+    for (const childId of entry.childSectionIndices) {
+      const child = hierarchyById.get(childId);
+      if (!child) throw new Error("BFLYT pane hierarchy references a missing child.");
+      visit(child, entry.sectionIndex);
+    }
+    visiting.delete(entry.sectionIndex);
+  };
+  for (const root of roots) visit(root);
+  if (visited.size !== panes.length) throw new Error("BFLYT pane hierarchy is incomplete.");
+
+  const sourceOverlayById = new Map();
+  for (const pane of panes) {
+    const sourceId = pane.sourceSectionIndex ?? pane.sectionIndex;
+    const source = sourceById.get(sourceId);
+    if (!source || pane.type !== source.type) {
+      throw new Error(`BFLYT pane ${pane.sectionIndex} must use a recognized source pane of the same type.`);
+    }
+    if ((pane.sectionIndex < 0 && sourceId < 0) ||
+        (pane.sectionIndex >= 0 && sourceId !== pane.sectionIndex)) {
+      throw new Error(`BFLYT pane ${pane.sectionIndex} has an invalid source-section reference.`);
+    }
+    if (sourceOverlayById.has(sourceId) && sourceId === pane.sectionIndex) {
+      throw new Error("BFLYT pane identifiers must refer to unique source sections.");
+    }
+    if (pane.sectionIndex === sourceId) sourceOverlayById.set(sourceId, pane);
+  }
+  const sourceOverlays = sourcePanes.map((source) => sourceOverlayById.get(source.sectionIndex) || source);
+  const editedSource = encodeBflytPaneEditsInPlace(bytes, sourceOverlays);
+  const editedParsed = extractCafeSections(editedSource, "BFLYT");
+  const sectionEntries = editedParsed.entries.filter((entry) => Number.isInteger(entry.sectionIndex));
+  const entryByIndex = new Map(sectionEntries.map((entry) => [entry.sectionIndex, entry]));
+  const littleEndian = editedParsed.metadata.byteOrder === "little-endian";
+  const paneTypeSet = new Set(["pan1", "bnd1", "pic1", "txt1", "wnd1", "prt1"]);
+  const marker = (signature) => {
+    const output = new Uint8Array(8);
+    output.set(new TextEncoder().encode(signature));
+    new DataView(output.buffer).setUint32(4, 8, littleEndian);
+    return output;
+  };
+  const cloneForPane = (pane) => {
+    const sourceId = pane.sourceSectionIndex ?? pane.sectionIndex;
+    const sourceEntry = entryByIndex.get(sourceId);
+    if (!sourceEntry || !paneTypeSet.has(sourceEntry.signature)) {
+      throw new Error(`BFLYT pane ${pane.sectionIndex} has no safe source section to clone.`);
+    }
+    const section = sourceEntry.data.slice();
+    const encodedName = new TextEncoder().encode(pane.name);
+    if (typeof pane.name !== "string" || pane.name.includes("\0") || encodedName.length > 24) {
+      throw new Error("A copied BFLYT pane name must fit its 24-byte name field.");
+    }
+    section.fill(0, 12, 36);
+    section.set(encodedName, 12);
+    return section;
+  };
+  const sectionForPane = new Map();
+  for (const id of orderedIds) {
+    const pane = paneById.get(id);
+    sectionForPane.set(id, id < 0 ? cloneForPane(pane) : entryByIndex.get(id)?.data.slice());
+    if (!sectionForPane.get(id)) throw new Error(`BFLYT pane ${id} has no source section.`);
+  }
+  const paneChunks = [];
+  const appendTree = (id) => {
+    const node = hierarchyById.get(id);
+    paneChunks.push(sectionForPane.get(id));
+    if (node.childSectionIndices.length) {
+      paneChunks.push(marker("pas1"));
+      for (const childId of node.childSectionIndices) appendTree(childId);
+      paneChunks.push(marker("pae1"));
+    }
+  };
+  for (const root of roots) appendTree(root.sectionIndex);
+
+  const allChunks = [];
+  let insertedPaneTree = false;
+  for (const entry of sectionEntries) {
+    if (paneTypeSet.has(entry.signature) || entry.signature === "pas1" || entry.signature === "pae1") {
+      if (!insertedPaneTree) {
+        allChunks.push(...paneChunks);
+        insertedPaneTree = true;
+      }
+      continue;
+    }
+    allChunks.push(entry.data);
+  }
+  if (!insertedPaneTree) throw new Error("BFLYT contains no safe insertion point for pane sections.");
+  if (allChunks.length > 0xffff) throw new Error("Rebuilt BFLYT has too many sections.");
+  let declaredSize = editedParsed.metadata.headerSize + allChunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const trailing = editedParsed.entries.find((entry) => entry.signature === "trailing");
+  if (trailing) declaredSize += trailing.data.length;
+  if (declaredSize > 0xffffffff || declaredSize > 512 * 1024 * 1024) {
+    throw new Error("Rebuilt BFLYT exceeds the supported file-size limit.");
+  }
+  const outsideDeclaredBytes = editedSource.subarray(editedParsed.metadata.declaredFileSize);
+  const output = new Uint8Array(editedParsed.metadata.headerSize +
+    allChunks.reduce((sum, chunk) => sum + chunk.length, 0) +
+    (trailing?.data.length || 0) + outsideDeclaredBytes.length);
+  output.set(editedSource.subarray(0, editedParsed.metadata.headerSize));
+  const outputView = new DataView(output.buffer);
+  outputView.setUint16(16, allChunks.length, littleEndian);
+  let cursor = editedParsed.metadata.headerSize;
+  for (const chunk of allChunks) {
+    output.set(chunk, cursor);
+    cursor += chunk.length;
+  }
+  if (trailing) {
+    output.set(trailing.data, cursor);
+    cursor += trailing.data.length;
+  }
+  output.set(outsideDeclaredBytes, cursor);
+  outputView.setUint32(12, declaredSize, littleEndian);
+
+  const reopened = extractCafeSections(output, "BFLYT");
+  if (reopened.metadata.paneHierarchyStatus !== "supported" &&
+      hierarchy.some((entry) => entry.parentSectionIndex !== null)) {
+    throw new Error("Rebuilt BFLYT pane hierarchy did not reopen safely.");
+  }
+  const reopenedPanes = reopened.metadata.panes;
+  if (reopenedPanes.length !== orderedIds.length) throw new Error("Rebuilt BFLYT pane count did not reopen correctly.");
+  const normalizedPanes = orderedIds.map((id, index) => {
+    const desired = paneById.get(id);
+    const actual = reopenedPanes[index];
+    const normalized = { ...actual, ...desired, sectionIndex: actual.sectionIndex, type: actual.type,
+      name: actual.name, userDataInfo: actual.userDataInfo, originCode: actual.originCode,
+      paneFlags: actual.paneFlags, textOffset: actual.textOffset, textByteLength: actual.textByteLength,
+      textLengthBytes: actual.textLengthBytes, maxTextLengthBytes: actual.maxTextLengthBytes,
+      textBoxNameOffset: actual.textBoxNameOffset, textBoxNameByteLength: actual.textBoxNameByteLength };
+    delete normalized.sourceSectionIndex;
+    return normalized;
+  });
+  return encodeBflytPaneEdits(output, {
+    panes: normalizedPanes,
+    paneHierarchy: reopened.metadata.paneHierarchy,
+  });
+}
+
+export function encodeBflytPaneEdits(input, editedPanes) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const parsed = extractCafeSections(bytes, "BFLYT");
+  const sourcePanes = parsed.metadata.panes || [];
+  const panes = Array.isArray(editedPanes) ? editedPanes : editedPanes?.panes;
+  if (!Array.isArray(editedPanes) && editedPanes && Array.isArray(editedPanes.paneHierarchy)) {
+    const sourceIds = sourcePanes.map((pane) => pane.sectionIndex);
+    const desiredIds = panes?.map((pane) => pane.sectionIndex) || [];
+    const sourceParents = new Map((parsed.metadata.paneHierarchy || [])
+      .map((entry) => [entry.sectionIndex, entry.parentSectionIndex]));
+    const desiredParents = new Map(editedPanes.paneHierarchy
+      .map((entry) => [entry.sectionIndex, entry.parentSectionIndex]));
+    const sourceChildren = new Map((parsed.metadata.paneHierarchy || [])
+      .map((entry) => [entry.sectionIndex, entry.childSectionIndices]));
+    if (!parsed.metadata.paneHierarchy) {
+      for (const pane of sourcePanes) {
+        sourceParents.set(pane.sectionIndex, null);
+        sourceChildren.set(pane.sectionIndex, []);
+      }
+    }
+    const structureChanged = desiredIds.length !== sourceIds.length ||
+      desiredIds.some((id, index) => id !== sourceIds[index]) ||
+      editedPanes.paneHierarchy.some((entry) =>
+        desiredParents.get(entry.sectionIndex) !== sourceParents.get(entry.sectionIndex) ||
+        JSON.stringify(entry.childSectionIndices) !== JSON.stringify(sourceChildren.get(entry.sectionIndex) || []));
+    if (structureChanged) return encodeBflytPaneTree(bytes, parsed, editedPanes);
+  }
+  if (!Array.isArray(panes) || panes.length !== sourcePanes.length || !sourcePanes.length) {
+    throw new Error("BFLYT rebuilding requires the original pane list and order.");
+  }
+  const needsRelocation = panes.some((pane, index) => {
+    const source = sourcePanes[index];
+    if (!source || pane?.sectionIndex !== source.sectionIndex || pane?.type !== source.type) return false;
+    return (pane.text !== source.text &&
+        (typeof pane.text !== "string" || pane.text.length * 2 > source.textByteLength ||
+         source.textOffset < 164)) ||
+      (pane.textBoxName !== source.textBoxName &&
+        (typeof pane.textBoxName !== "string" ||
+         new TextEncoder().encode(pane.textBoxName).length !== source.textBoxNameByteLength ||
+         source.textBoxNameOffset < 164));
+  });
+  if (!needsRelocation) return encodeBflytPaneEditsInPlace(bytes, panes);
+
+  const staged = stageBflytStringRelocations(bytes, parsed, panes);
+  const stagedParsed = extractCafeSections(staged, "BFLYT");
+  const stagedBySection = new Map((stagedParsed.metadata.panes || [])
+    .map((pane) => [pane.sectionIndex, pane]));
+  const identityFields = [
+    "sectionIndex", "type", "name", "userDataInfo", "originCode", "paneFlags",
+    "textOffset", "textByteLength", "textLengthBytes", "maxTextLengthBytes",
+    "textBoxNameOffset", "textBoxNameByteLength",
+  ];
+  const normalizedPanes = panes.map((pane) => {
+    const stagedPane = stagedBySection.get(pane.sectionIndex);
+    if (!stagedPane) throw new Error("A rebuilt BFLYT pane could not be reopened safely.");
+    const normalized = { ...pane, text: stagedPane.text, textBoxName: stagedPane.textBoxName };
+    for (const field of identityFields) normalized[field] = stagedPane[field];
+    return normalized;
+  });
+  return encodeBflytPaneEditsInPlace(staged, normalizedPanes);
 }
 
 export function updateBflanKeyframeInspector(editedAnimation, indices, edits) {

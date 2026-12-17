@@ -1,3 +1,5 @@
+import { readNintendoAudio } from "./nintendo-audio.js";
+
 const decoder = new TextDecoder("utf-8");
 const BARS_AUDIO_EXTENSIONS = new Map([
   ["FWAV", ".bfwav"],
@@ -5,6 +7,7 @@ const BARS_AUDIO_EXTENSIONS = new Map([
   ["FSTM", ".bfstm"],
   ["CSTM", ".bcstm"],
   ["RSTM", ".brstm"],
+  ["RWAV", ".brwav"],
   ["CWAV", ".bcwav"],
 ]);
 
@@ -59,10 +62,22 @@ function readAmtaName(bytes, offset, end, bigEndian) {
 
 function chunkLength(bytes, offset, signature, fileEnd, bigEndian, nextOffset) {
   if (offset + 12 > fileEnd) return 0;
+  if (["FWAV", "CWAV", "FSTM", "CSTM", "RSTM", "RWAV"].includes(signature) && offset + 16 <= fileEnd) {
+    const audioSize = readU32(bytes, offset + 12, bigEndian);
+    if (audioSize >= 16 && offset + audioSize <= fileEnd) return audioSize;
+  }
   const declaredLength = readU32(bytes, offset + 8, bigEndian);
   if (declaredLength >= 12 && offset + declaredLength <= fileEnd) return declaredLength;
   const fallbackEnd = nextOffset > offset ? Math.min(nextOffset, fileEnd) : fileEnd;
   return fallbackEnd - offset;
+}
+
+function align(value, boundary) {
+  return Math.ceil(value / boundary) * boundary;
+}
+
+function writeU32(bytes, offset, value, bigEndian) {
+  new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setUint32(offset, value, !bigEndian);
 }
 
 export function extractBarsAudio(inputBytes) {
@@ -183,4 +198,121 @@ export function extractBarsAudio(inputBytes) {
     warnings,
   };
   return { metadata: { version, byteOrder: manifest.byteOrder, assetCount }, entries, assets, warnings, manifest };
+}
+
+/** Rebuilds a BARS archive with one replacement wave and relocated payload offsets. */
+export function replaceBarsAudio(inputBytes, assetIndex, replacementInput) {
+  const bytes = inputBytes instanceof Uint8Array ? inputBytes : new Uint8Array(inputBytes);
+  const parsed = extractBarsAudio(bytes);
+  const asset = parsed.assets.find((entry) => entry.index === assetIndex);
+  if (!asset?.audio || !asset.audioSignature) {
+    throw new Error(`BARS asset ${assetIndex} has no replaceable audio payload.`);
+  }
+  if (!["FWAV", "CWAV", "FSTM", "CSTM"].includes(asset.audioSignature)) {
+    throw new Error(`${asset.audioSignature} audio replacement is not supported yet.`);
+  }
+  const replacement = replacementInput instanceof Uint8Array
+    ? replacementInput
+    : new Uint8Array(replacementInput);
+  if (replacement.length < 16 ||
+      !["FWAV", "CWAV", "FSTM", "CSTM"].includes(signatureAt(replacement, 0))) {
+    throw new Error("The replacement must be a complete FWAV, CWAV, FSTM, or CSTM file.");
+  }
+  if (signatureAt(replacement, 0) !== asset.audioSignature) {
+    throw new Error(`Replacement ${signatureAt(replacement, 0)} does not match the original ${asset.audioSignature} payload.`);
+  }
+  readNintendoAudio(replacement);
+
+  const bom = (bytes[8] << 8) | bytes[9];
+  const bigEndian = bom === 0xfeff;
+  const declaredSize = readU32(bytes, 4, bigEndian);
+  const fileEnd = declaredSize >= 16 && declaredSize <= bytes.length ? declaredSize : bytes.length;
+  const assetCount = readU32(bytes, 12, bigEndian);
+  const hashTableStart = 16;
+  const pairTableStart = hashTableStart + assetCount * 4;
+  const tableEnd = pairTableStart + assetCount * 8;
+  if (tableEnd > fileEnd) throw new Error("BARS tables are truncated; refusing to rebuild.");
+  const targetAudioOffset = readU32(bytes, pairTableStart + assetIndex * 8 + 4, bigEndian);
+
+  const offsets = new Set();
+  const references = [];
+  for (let index = 0; index < assetCount; index += 1) {
+    const pair = pairTableStart + index * 8;
+    const metadataOffset = readU32(bytes, pair, bigEndian);
+    const audioOffset = readU32(bytes, pair + 4, bigEndian);
+    for (const offset of [metadataOffset, audioOffset]) {
+      if (offset === 0xffffffff) continue;
+      if (offset < tableEnd || offset >= fileEnd) {
+        throw new Error(`BARS asset ${index} has an out-of-range payload pointer.`);
+      }
+      offsets.add(offset);
+    }
+    references.push({ metadataOffset, audioOffset });
+  }
+  const sharedTarget = references.filter((entry) => entry.audioOffset === targetAudioOffset).length;
+  if (sharedTarget !== 1 || references.some((entry) => entry.metadataOffset === targetAudioOffset)) {
+    throw new Error("This BARS audio payload is shared or overlaps metadata and cannot be replaced independently.");
+  }
+
+  const sortedOffsets = [...offsets].sort((a, b) => a - b);
+  const chunks = [];
+  for (let index = 0; index < sortedOffsets.length; index += 1) {
+    const offset = sortedOffsets[index];
+    const nextOffset = sortedOffsets[index + 1] ?? fileEnd;
+    const signature = signatureAt(bytes, offset);
+    let chunkSize = 0;
+    if (signature === "AMTA" && offset + 12 <= fileEnd) {
+      chunkSize = readU32(bytes, offset + 8, bigEndian);
+    } else if (["FWAV", "CWAV", "FSTM", "CSTM"].includes(signature) && offset + 16 <= fileEnd) {
+      chunkSize = readU32(bytes, offset + 12, bigEndian);
+    } else if (offset + 12 <= fileEnd) {
+      chunkSize = readU32(bytes, offset + 8, bigEndian);
+    }
+    if (!Number.isSafeInteger(chunkSize) || chunkSize <= 0 || chunkSize > nextOffset - offset) {
+      chunkSize = nextOffset - offset;
+    }
+    let data = bytes.slice(offset, offset + chunkSize);
+    if (offset === targetAudioOffset) data = replacement;
+    const trailing = bytes.subarray(offset + chunkSize, nextOffset);
+    if (trailing.length && offset !== targetAudioOffset) {
+      const withPadding = new Uint8Array(data.length + trailing.length);
+      withPadding.set(data);
+      withPadding.set(trailing, data.length);
+      data = withPadding;
+    }
+    chunks.push({ oldOffset: offset, data });
+  }
+
+  let outputSize = align(tableEnd, 0x20);
+  const movedOffsets = new Map();
+  for (const chunk of chunks) {
+    outputSize = align(outputSize, 0x20);
+    movedOffsets.set(chunk.oldOffset, outputSize);
+    outputSize += chunk.data.length;
+  }
+  outputSize = align(outputSize, 0x20);
+  if (!Number.isSafeInteger(outputSize) || outputSize > 0xffffffff) {
+    throw new RangeError("Rebuilt BARS exceeds the format's 32-bit file-size limit.");
+  }
+  const output = new Uint8Array(outputSize);
+  output.set(bytes.subarray(0, tableEnd));
+  writeU32(output, 4, outputSize, bigEndian);
+  let cursor = align(tableEnd, 0x20);
+  for (const chunk of chunks) {
+    cursor = align(cursor, 0x20);
+    output.set(chunk.data, cursor);
+    cursor += chunk.data.length;
+  }
+  for (let index = 0; index < references.length; index += 1) {
+    const pair = pairTableStart + index * 8;
+    const { metadataOffset, audioOffset } = references[index];
+    if (metadataOffset !== 0xffffffff) writeU32(output, pair, movedOffsets.get(metadataOffset), bigEndian);
+    if (audioOffset !== 0xffffffff) writeU32(output, pair + 4, movedOffsets.get(audioOffset), bigEndian);
+  }
+  const reopened = extractBarsAudio(output);
+  const rebuiltAsset = reopened.assets.find((entry) => entry.index === assetIndex);
+  if (!rebuiltAsset?.audio || rebuiltAsset.audioBytes < replacement.length) {
+    throw new Error("Rebuilt BARS did not preserve the replacement audio payload.");
+  }
+  return output;
 }

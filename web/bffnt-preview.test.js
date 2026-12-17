@@ -5,7 +5,10 @@ import { layoutBffntSample } from "./bffnt-preview.js";
 
 const metadata = {
   fontInfo: { height: 8, lineFeed: 10, alterCharacterIndex: 2, defaultCharacterWidth: 5 },
-  texture: { cellWidth: 4, cellHeight: 6, cellsPerRow: 2, cellsPerColumn: 2, sheetCount: 2 },
+  texture: {
+    cellWidth: 4, cellHeight: 6, cellsPerRow: 2, cellsPerColumn: 2,
+    sheetCount: 2, sheetWidth: 8, sheetHeight: 12,
+  },
   characterMap: [
     { codePoint: 65, glyphIndex: 0 },
     { codePoint: 66, glyphIndex: 4 },
@@ -50,5 +53,9 @@ test("BFFNT preview rejects malformed sheet layouts", () => {
   assert.throws(() => layoutBffntSample("A", {
     ...metadata,
     texture: { ...metadata.texture, cellsPerRow: 0 },
+  }), /layout is invalid/);
+  assert.throws(() => layoutBffntSample("A", {
+    ...metadata,
+    texture: { ...metadata.texture, sheetWidth: 7 },
   }), /layout is invalid/);
 });

@@ -1,5 +1,16 @@
 const text = new TextDecoder("ascii");
 const MAX_PIXELS = 32 * 1024 * 1024;
+let wasmEtc1TextureDecoder = null;
+let wasmCtrUncompressedTextureDecoder = null;
+
+export function setCtrEtc1TextureDecoder(decoder) {
+  wasmEtc1TextureDecoder = typeof decoder === "function" ? decoder : null;
+}
+
+export function setCtrUncompressedTextureDecoder(decoder) {
+  wasmCtrUncompressedTextureDecoder = typeof decoder === "function" ? decoder : null;
+}
+
 const SWIZZLE_8X8 = [
   0, 1, 8, 9, 2, 3, 10, 11,
   16, 17, 24, 25, 18, 19, 26, 27,
@@ -176,6 +187,21 @@ function sign3(value) {
 }
 
 function decodeEtc(bytes, width, height, storageWidth, storageHeight, format) {
+  if (wasmEtc1TextureDecoder) {
+    const decoded = wasmEtc1TextureDecoder(
+      bytes,
+      width,
+      height,
+      storageWidth,
+      storageHeight,
+      Boolean(format.alpha),
+    );
+    if (!(decoded instanceof Uint8Array) || decoded.length !== width * height * 4) {
+      throw new Error("The local ETC1 decoder returned an invalid RGBA texture.");
+    }
+    return decoded;
+  }
+
   const output = new Uint8Array(width * height * 4);
   let offset = 0;
   const blockBytes = format.alpha ? 16 : 8;
@@ -197,7 +223,22 @@ function decodeEtc(bytes, width, height, storageWidth, storageHeight, format) {
   return output;
 }
 
-function decodeUncompressed(bytes, width, height, storageWidth, storageHeight, format) {
+function decodeUncompressed(bytes, width, height, storageWidth, storageHeight, format, formatId) {
+  if (wasmCtrUncompressedTextureDecoder) {
+    const decoded = wasmCtrUncompressedTextureDecoder(
+      bytes,
+      width,
+      height,
+      storageWidth,
+      storageHeight,
+      formatId,
+    );
+    if (!(decoded instanceof Uint8Array) || decoded.length !== width * height * 4) {
+      throw new Error("The local 3DS texture decoder returned an invalid RGBA image.");
+    }
+    return decoded;
+  }
+
   const output = new Uint8Array(width * height * 4);
   const bitsPerPixel = format.bitsPerPixel;
   let pixelIndex = 0;
@@ -287,11 +328,7 @@ function decodeUncompressed(bytes, width, height, storageWidth, storageHeight, f
   return output;
 }
 
-/**
- * Decodes CTR/PICA BFLIM resources from the supplied 3DS game dump.
- * Output is RGBA8 pixels in displayed orientation; the source archive is untouched.
- */
-export function decodeCtrBflim(input) {
+function parseCtrBflimHeader(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   if (bytes.length < 40) throw new Error("The 3DS BFLIM file is too small.");
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -310,7 +347,6 @@ export function decodeCtrBflim(input) {
   if (text.decode(bytes.subarray(imageHeader, imageHeader + 4)) !== "imag") {
     throw new Error("The 3DS BFLIM imag block is missing.");
   }
-
   const imageHeaderSize = view.getUint32(imageHeader + 4, true);
   const width = view.getUint16(imageHeader + 8, true);
   const height = view.getUint16(imageHeader + 10, true);
@@ -318,26 +354,169 @@ export function decodeCtrBflim(input) {
   const formatId = view.getUint8(imageHeader + 14);
   const flags = view.getUint8(imageHeader + 15);
   const imageSize = view.getUint32(bytes.length - 4, true);
-  if (imageHeaderSize < 16 || !width || !height || width * height > MAX_PIXELS) {
+  if (imageHeaderSize < 16 || imageHeader + imageHeaderSize + 4 > bytes.length ||
+      !width || !height || width * height > MAX_PIXELS) {
     throw new Error("The 3DS BFLIM image header has invalid dimensions or sizes.");
   }
   const format = FORMAT_INFO.get(formatId);
-  if (!format) {
-    throw new Error(`3DS BFLIM format ${formatId} is not supported by the browser decoder.`);
-  }
-  const storageWidth = nextPowerOfTwo(width);
-  const storageHeight = nextPowerOfTwo(height);
+  if (!format) throw new Error(`3DS BFLIM format ${formatId} is not supported by the browser decoder.`);
+  const storageWidth = Math.max(8, nextPowerOfTwo(width));
+  const storageHeight = Math.max(8, nextPowerOfTwo(height));
   const requiredBytes = Math.ceil(storageWidth * storageHeight * format.bitsPerPixel / 8);
   if (imageSize < requiredBytes) {
     throw new Error(
       `3DS BFLIM ${format.name} payload is too short: expected at least ${requiredBytes} bytes, found ${imageSize}.`,
     );
   }
+  if (!imageSize || imageSize > headerOffset) {
+    throw new Error("The 3DS BFLIM image data size is invalid.");
+  }
   range(bytes, 0, imageSize, "image pixels");
+  return {
+    bytes,
+    view,
+    headerOffset,
+    imageHeader,
+    width,
+    height,
+    alignment,
+    formatId,
+    flags,
+    imageSize,
+    requiredBytes,
+    storageWidth,
+    storageHeight,
+    format,
+  };
+}
+
+function luminance(red, green, blue) {
+  return Math.round((red * 299 + green * 587 + blue * 114) / 1000);
+}
+
+function quantize(value, maximum) {
+  return Math.round((value * maximum) / 255);
+}
+
+function encodeCtrUncompressed(rgba, texture) {
+  const { width, height, storageWidth, storageHeight, format, formatId } = texture;
+  if (format.etc) {
+    throw new Error(`3DS BFLIM ${format.name} PNG replacement is not supported; an ETC1 encoder is not bundled.`);
+  }
+  const encoded = new Uint8Array(Math.ceil(storageWidth * storageHeight * format.bitsPerPixel / 8));
+  let pixelIndex = 0;
+  for (let tileY = 0; tileY < storageHeight; tileY += 8) {
+    for (let tileX = 0; tileX < storageWidth; tileX += 8) {
+      for (let pixel = 0; pixel < 64; pixel += 1) {
+        const swizzled = SWIZZLE_8X8[pixel];
+        const x = tileX + (swizzled & 7);
+        const y = tileY + (swizzled >>> 3);
+        const source = (Math.min(y, height - 1) * width + Math.min(x, width - 1)) * 4;
+        const red = rgba[source];
+        const green = rgba[source + 1];
+        const blue = rgba[source + 2];
+        const alpha = rgba[source + 3];
+        const outputOffset = Math.floor(pixelIndex * format.bitsPerPixel / 8);
+        const nibbleShift = (pixelIndex & 1) * 4;
+        pixelIndex += 1;
+
+        if (format.bitsPerPixel === 4) {
+          let nibble;
+          if (formatId === 18) nibble = quantize(luminance(red, green, blue), 15);
+          else if (formatId === 19) nibble = quantize(alpha, 15);
+          else throw new Error(`3DS BFLIM ${format.name} PNG replacement is not supported.`);
+          encoded[outputOffset] |= nibble << nibbleShift;
+          continue;
+        }
+
+        switch (formatId) {
+          case 0:
+            encoded[outputOffset] = luminance(red, green, blue);
+            break;
+          case 1:
+            encoded[outputOffset] = alpha;
+            break;
+          case 2:
+            encoded[outputOffset] = (quantize(luminance(red, green, blue), 15) << 4) | quantize(alpha, 15);
+            break;
+          case 3:
+            encoded[outputOffset] = alpha;
+            encoded[outputOffset + 1] = luminance(red, green, blue);
+            break;
+          case 4:
+            encoded[outputOffset] = green;
+            encoded[outputOffset + 1] = red;
+            break;
+          case 5: {
+            const word = quantize(red, 31) | (quantize(green, 63) << 5) | (quantize(blue, 31) << 11);
+            encoded[outputOffset] = word & 0xff;
+            encoded[outputOffset + 1] = word >>> 8;
+            break;
+          }
+          case 6:
+            encoded.set([blue, green, red, alpha], outputOffset);
+            break;
+          case 7: {
+            const word = (quantize(red, 31) << 1) | (quantize(green, 31) << 6) |
+              (quantize(blue, 31) << 11) | (alpha >= 128 ? 1 : 0);
+            encoded[outputOffset] = word & 0xff;
+            encoded[outputOffset + 1] = word >>> 8;
+            break;
+          }
+          case 8: {
+            const word = (quantize(red, 15) << 4) | (quantize(green, 15) << 8) |
+              (quantize(blue, 15) << 12) | quantize(alpha, 15);
+            encoded[outputOffset] = word & 0xff;
+            encoded[outputOffset + 1] = word >>> 8;
+            break;
+          }
+          case 9:
+            encoded.set(rgba.subarray(source, source + 4), outputOffset);
+            break;
+          default:
+            throw new Error(`3DS BFLIM ${format.name} PNG replacement is not supported.`);
+        }
+      }
+    }
+  }
+  return encoded;
+}
+
+/**
+ * Replaces supported uncompressed 3DS BFLIM pixels in a same-sized copy.
+ * ETC1/ETC1A4 require a separate encoder and are rejected.
+ */
+export function replaceCtrBflimTextureFromRgba(input, rgba) {
+  const texture = parseCtrBflimHeader(input);
+  if (texture.format.etc) {
+    throw new Error(`3DS BFLIM ${texture.format.name} PNG replacement is not supported; an ETC1 encoder is not bundled.`);
+  }
+  const pixels = rgba instanceof Uint8Array ? rgba : new Uint8Array(rgba || 0);
+  const expected = texture.width * texture.height * 4;
+  if (!Number.isSafeInteger(expected) || pixels.length !== expected) {
+    throw new Error(`PNG pixels must contain exactly ${texture.width} × ${texture.height} RGBA pixels.`);
+  }
+  const payload = encodeCtrUncompressed(pixels, texture);
+  if (payload.length !== texture.requiredBytes || payload.length > texture.imageSize) {
+    throw new Error("The replacement pixel payload does not fit the original 3DS BFLIM image data.");
+  }
+  const output = new Uint8Array(texture.bytes);
+  output.set(payload, 0);
+  return output;
+}
+
+/**
+ * Decodes CTR/PICA BFLIM resources from the supplied 3DS game dump.
+ * Output is RGBA8 pixels in displayed orientation; the source archive is untouched.
+ */
+export function decodeCtrBflim(input) {
+  const texture = parseCtrBflimHeader(input);
+  const { bytes, width, height, alignment, formatId, flags,
+    imageSize, storageWidth, storageHeight, format } = texture;
   const payload = bytes.subarray(0, imageSize);
   const rgba = format.etc
     ? decodeEtc(payload, width, height, storageWidth, storageHeight, format)
-    : decodeUncompressed(payload, width, height, storageWidth, storageHeight, format);
+    : decodeUncompressed(payload, width, height, storageWidth, storageHeight, format, formatId);
 
   return {
     width,

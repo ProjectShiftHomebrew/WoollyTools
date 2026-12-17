@@ -156,18 +156,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gfbson"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2fbece88f0535c29031803f66930a72123cb566f86daa03e6ded3004c761fbe2"
-dependencies = [
- "byteorder",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -306,7 +294,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
- "serde_derive",
 ]
 
 [[package]]
@@ -498,11 +485,11 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "gfarch",
- "gfbson",
  "js-sys",
  "lz4_flex",
  "lzma-rs",
  "ruzstd",
+ "serde_json",
  "wasm-bindgen",
 ]
 

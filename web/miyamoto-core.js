@@ -1147,7 +1147,7 @@ function rebuildCourseBlocks(courseBytes, sourceBlocks, replacements) {
   return output;
 }
 
-export function encodeSarc(inputEntries) {
+export function encodeSarc(inputEntries, { defaultAlignment = 4 } = {}) {
   if (!Array.isArray(inputEntries) || inputEntries.length > 0xffff) {
     throw new Error("SARC file table is invalid or too large.");
   }
@@ -1161,8 +1161,13 @@ export function encodeSarc(inputEntries) {
     seenNames.add(name);
     const nameBytes = utf8.encode(name);
     const data = entry.data instanceof Uint8Array ? entry.data : new Uint8Array(entry.data || 0);
-    return { name, nameBytes, data, hash: sarcNameHash(nameBytes) };
-  }).sort((left, right) => left.hash - right.hash || left.name.localeCompare(right.name));
+    const requestedAlignment = Number(entry.alignment || entry.requiredAlignment || defaultAlignment);
+    if (!Number.isInteger(requestedAlignment) || requestedAlignment < 4 || requestedAlignment > 0x2000 ||
+        (requestedAlignment & (requestedAlignment - 1)) !== 0) {
+      throw new Error(`SARC entry ${name} has an invalid alignment; use a power of two from 4 through 0x2000.`);
+    }
+    return { name, nameBytes, data, hash: sarcNameHash(nameBytes), alignment: requestedAlignment };
+  }).sort((left, right) => left.hash - right.hash || (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
 
   const nameOffsets = new Map();
   let stringBytesLength = 0;
@@ -1175,11 +1180,12 @@ export function encodeSarc(inputEntries) {
   const nodeStart = sfatStart + 0x0c;
   const sfntStart = nodeStart + entries.length * 16;
   const stringStart = sfntStart + 8;
-  const dataOffset = align(stringStart + stringBytesLength, 0x20);
+  const dataAlignment = Math.max(0x20, defaultAlignment, ...entries.map((entry) => entry.alignment));
+  const dataOffset = align(stringStart + stringBytesLength, dataAlignment);
   const dataRanges = [];
   let dataLength = 0;
   for (const entry of entries) {
-    dataLength = align(dataLength, 4);
+    dataLength = align(dataLength, entry.alignment);
     const start = dataLength;
     dataLength += entry.data.length;
     dataRanges.push({ start, end: dataLength });

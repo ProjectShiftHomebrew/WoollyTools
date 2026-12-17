@@ -3,6 +3,14 @@ import { decodeDds, rgbaToPng } from "./dds.js";
 let runtimePromise;
 let runtimeProvider;
 let sourceProvider;
+let wasmBlockEncoder = null;
+
+export function setGtxBlockEncoder(encoder) {
+  if (encoder !== null && typeof encoder !== "function") {
+    throw new TypeError("The GTX block encoder must be a function or null.");
+  }
+  wasmBlockEncoder = encoder;
+}
 
 export function setGtxRuntimeProviders({ createRuntime, loadSources }) {
   if (typeof createRuntime !== "function" || typeof loadSources !== "function") {
@@ -154,6 +162,25 @@ export async function encodeDdsToGtx(input, onProgress, options = {}) {
   const tileMode = options.tileMode ?? 0;
   const swizzle = options.swizzle ?? 0;
   const srgb = options.srgb ? 1 : 0;
+  const format = options.format ?? "BC1";
+  const formatIds = {
+    BC1: srgb ? 0x431 : 0x31,
+    BC2: srgb ? 0x432 : 0x32,
+    BC3: srgb ? 0x433 : 0x33,
+    BC4: 0x34,
+    BC5: 0x35,
+  };
+  const expectedFormat = formatIds[format];
+  if (expectedFormat === undefined || (srgb && !["BC1", "BC2", "BC3"].includes(format))) {
+    throw new Error(`GX2 ${format} ${srgb ? "sRGB" : "UNORM"} encoding is not supported.`);
+  }
+  if (bytes.length < 128 || new TextDecoder().decode(bytes.subarray(0, 4)) !== "DDS ") {
+    throw new Error("Choose a complete DDS texture before encoding GTX.");
+  }
+  const ddsView = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const expectedWidth = ddsView.getUint32(16, true);
+  const expectedHeight = ddsView.getUint32(12, true);
+  const expectedMipCount = ddsView.getUint32(28, true) || 1;
   if (!Number.isInteger(tileMode) || tileMode < 0 || tileMode > 16) {
     throw new Error("GX2 tile mode must be between 0 and 16.");
   }
@@ -176,8 +203,9 @@ tile_mode = ${tileMode}
 swizzle = ${swizzle}
 srgb = ${srgb}
 width, height, format_id, _fourcc, _size, _selectors, mip_count, _data = gtx_extract.dds.readDDS(input_path, srgb)
-if width <= 0 or height <= 0 or format_id != 0x31:
-    raise ValueError("The custom Yoshi slot requires a BC1/DXT1 DDS texture.")
+expected_format = ${expectedFormat}
+if width <= 0 or height <= 0 or format_id != expected_format:
+    raise ValueError("The DDS format does not match the requested GX2 block format.")
 payload = gtx_extract.writeGFD(input_path, tile_mode, swizzle, srgb, 0, 32, 1)
 header = gtx_extract.GFDHeader().pack(b"Gfx2", 32, 7, 1, 2, 1, 0, 0)
 eof = gtx_extract.GFDBlockHeader().pack(b"BLK{", 32, 1, 0, 1, 0, 0, 0)
@@ -204,13 +232,160 @@ json.dumps({
   } catch {
     throw new Error("The in-browser GTX encoder returned invalid texture metadata.");
   }
-  const expectedFormat = srgb ? 0x431 : 0x31;
-  if (metadata.format !== expectedFormat) {
-    throw new Error("The GTX encoder produced an unexpected GX2 texture format.");
+  if (metadata.width !== expectedWidth || metadata.height !== expectedHeight ||
+      metadata.format !== expectedFormat ||
+      (tileMode !== 0 && metadata.tileMode !== tileMode) ||
+      ((metadata.swizzle >>> 8) & 7) !== swizzle ||
+      metadata.numMips !== expectedMipCount ||
+      metadata.imageSize <= 0 || metadata.mipSize < 0) {
+    throw new Error("The GTX encoder produced incompatible GX2 texture metadata.");
   }
 
   const gtx = pyodide.FS.readFile(outputPath).slice();
   pyodide.FS.unlink(inputPath);
   pyodide.FS.unlink(outputPath);
   return { gtx, metadata };
+}
+
+function mipDimension(value, level) {
+  return Math.max(1, Math.floor(value / (2 ** level)));
+}
+
+function downsampleRgba8(source, width, height) {
+  const nextWidth = mipDimension(width, 1);
+  const nextHeight = mipDimension(height, 1);
+  const output = new Uint8Array(nextWidth * nextHeight * 4);
+  for (let y = 0; y < nextHeight; y += 1) {
+    for (let x = 0; x < nextWidth; x += 1) {
+      let alphaTotal = 0;
+      let redTotal = 0;
+      let greenTotal = 0;
+      let blueTotal = 0;
+      for (let dy = 0; dy < 2; dy += 1) {
+        for (let dx = 0; dx < 2; dx += 1) {
+          const sampleX = Math.min(width - 1, x * 2 + dx);
+          const sampleY = Math.min(height - 1, y * 2 + dy);
+          const offset = (sampleY * width + sampleX) * 4;
+          const alpha = source[offset + 3];
+          alphaTotal += alpha;
+          redTotal += source[offset] * alpha;
+          greenTotal += source[offset + 1] * alpha;
+          blueTotal += source[offset + 2] * alpha;
+        }
+      }
+      const target = (y * nextWidth + x) * 4;
+      output[target] = alphaTotal ? Math.round(redTotal / alphaTotal) : 0;
+      output[target + 1] = alphaTotal ? Math.round(greenTotal / alphaTotal) : 0;
+      output[target + 2] = alphaTotal ? Math.round(blueTotal / alphaTotal) : 0;
+      output[target + 3] = Math.round(alphaTotal / 4);
+    }
+  }
+  return { width: nextWidth, height: nextHeight, data: output };
+}
+
+/**
+ * Encodes a same-dimension RGBA replacement as a BC DDS mip chain for GTX.
+ * The caller supplies source GX2 tile settings to encodeDdsToGtx.
+ */
+export function makeBcDdsFromRgba(
+  rgba,
+  width,
+  height,
+  mipCount,
+  kind = "BC1",
+  encodeBlock = wasmBlockEncoder,
+) {
+  const pixels = rgba instanceof Uint8Array ? rgba : new Uint8Array(rgba || 0);
+  const pixelCount = width * height;
+  const blockBytes = kind === "BC1" || kind === "BC4" ? 8 :
+    ["BC2", "BC3", "BC5"].includes(kind) ? 16 : 0;
+  if (!blockBytes) throw new Error(`PNG replacement does not support ${kind} encoding.`);
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+      width <= 0 || height <= 0 || width > 16_384 || height > 16_384 ||
+      !Number.isSafeInteger(pixelCount) || pixelCount > 16 * 1024 * 1024 ||
+      pixels.length !== pixelCount * 4) {
+    throw new Error("GTX PNG pixels must have valid dimensions and exactly matching RGBA data.");
+  }
+  const maxMips = Math.floor(Math.log2(Math.max(width, height))) + 1;
+  if (!Number.isInteger(mipCount) || mipCount < 1 || mipCount > maxMips || mipCount > 14) {
+    throw new Error(`The GTX texture mip count must be between 1 and ${Math.min(maxMips, 14)}.`);
+  }
+  if (typeof encodeBlock !== "function") {
+    throw new Error("The local Rust/WASM block encoder is not initialized.");
+  }
+
+  const mips = [{ width, height, data: pixels }];
+  while (mips.length < mipCount) {
+    const previous = mips.at(-1);
+    mips.push(downsampleRgba8(previous.data, previous.width, previous.height));
+  }
+  const payloads = mips.map((mip) => {
+    const encoded = encodeBlock(kind, mip.data, mip.width, mip.height);
+    const bytes = encoded instanceof Uint8Array ? encoded : new Uint8Array(encoded);
+    const expected = Math.ceil(mip.width / 4) * Math.ceil(mip.height / 4) * blockBytes;
+    if (bytes.length !== expected) {
+      throw new Error(`The ${kind} encoder returned ${bytes.length} bytes; expected ${expected}.`);
+    }
+    return bytes;
+  });
+
+  const isDx10 = kind === "BC4" || kind === "BC5";
+  const headerSize = isDx10 ? 148 : 128;
+  const outputSize = headerSize + payloads.reduce((sum, payload) => sum + payload.length, 0);
+  const dds = new Uint8Array(outputSize);
+  const view = new DataView(dds.buffer);
+  const set = (offset, value) => view.setUint32(offset, value >>> 0, true);
+  dds.set([0x44, 0x44, 0x53, 0x20], 0);
+  set(4, 124);
+  set(8, 0x00081007 | (mipCount > 1 ? 0x00020000 : 0));
+  set(12, height);
+  set(16, width);
+  set(20, payloads[0].length);
+  set(28, mipCount);
+  set(76, 32);
+  set(80, 4);
+  const fourCC = {
+    BC1: "DXT1",
+    BC2: "DXT3",
+    BC3: "DXT5",
+    BC4: "DX10",
+    BC5: "DX10",
+  }[kind];
+  dds.set(new TextEncoder().encode(fourCC), 84);
+  set(108, mipCount > 1 ? 0x00401008 : 0x1000);
+  if (isDx10) {
+    set(128, kind === "BC4" ? 80 : 83);
+    set(132, 3);
+    set(136, 0);
+    set(140, 1);
+    set(144, 0);
+  }
+  let offset = headerSize;
+  for (const payload of payloads) {
+    dds.set(payload, offset);
+    offset += payload.length;
+  }
+  return dds;
+}
+
+export function makeBc1DdsFromRgba(rgba, width, height, mipCount, encodeBlock = wasmBlockEncoder) {
+  return makeBcDdsFromRgba(rgba, width, height, mipCount, "BC1", encodeBlock);
+}
+
+export async function encodeRgbaToGtx(rgba, width, height, mipCount, onProgress, options = {}) {
+  const format = options.format ?? "BC1";
+  const dds = makeBcDdsFromRgba(
+    rgba,
+    width,
+    height,
+    mipCount,
+    format,
+    options.encodeBlock || wasmBlockEncoder,
+  );
+  return encodeDdsToGtx(dds, onProgress, {
+    tileMode: options.tileMode,
+    swizzle: options.swizzle,
+    srgb: options.srgb,
+    format,
+  });
 }

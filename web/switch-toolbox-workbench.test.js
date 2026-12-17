@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 
 import {
   buildSwitchArchiveModel,
@@ -18,9 +19,153 @@ import {
   propagateSwitchArchiveModelToParent,
   rebuildSwitchArchive,
   readSwitchArchive,
+  setSwitchArchiveSarcRuntime,
 } from "./switch-toolbox-workbench.js";
-import { decompressNintendoLz } from "./u8.js";
-import { wrapYaz0Literals } from "./miyamoto-core.js";
+import { buildSourceFolderTree, positionSwitchContextMenu, readSwitchNodeBytes } from "./switch-toolbox-browser.js";
+import { decompressNintendoLz, encodeU8Archive } from "./u8.js";
+import { encodeSarc, wrapYaz0Literals } from "./miyamoto-core.js";
+
+test("Switch WebBox starts with the Projects panel collapsed and gives it a clear toggle", async () => {
+  const [template, styles, zipStyles] = await Promise.all([
+    readFile(new URL("./switch-toolbox.template.html", import.meta.url), "utf8"),
+    readFile(new URL("./switch-toolbox-browser.css", import.meta.url), "utf8"),
+    readFile(new URL("./switch-zip-export.css", import.meta.url), "utf8"),
+  ]);
+  const projectPanel = template.match(/<details class="switch-project-panel"[^>]*id="switchProjectPanel"[^>]*>/);
+  assert.ok(projectPanel, "Projects panel details element should exist");
+  assert.doesNotMatch(projectPanel[0], /\sopen(?:\s|>)/, "Projects panel should start collapsed");
+  assert.match(styles, /\.switch-project-panel\[open\]>summary::before/, "Expanded state should be visually distinct");
+  assert.match(styles, /\.switch-project-panel>summary\{display:flex/, "Projects toggle should have a readable hit area");
+  assert.match(zipStyles, /grid-column:\s*1\s*\/\s*-1/, "The ZIP path filter should span the action toolbar");
+  assert.match(template, /id="switchPtclEmitterSelect"/, "PTCL editor should select an emitter for preview");
+  assert.match(template, /id="switchPtclPreviewCanvas"/, "PTCL editor should expose the live color-key preview");
+  assert.match(template, /speed, lifetime, scale, and particle simulation editing are not supported/i);
+  assert.match(styles, /\.switch-ptcl-preview/, "PTCL preview should fit the workbench layout");
+});
+
+test("Switch WebBox exposes strict BSON binary previews and exact-byte download actions", async () => {
+  const [template, browser, styles] = await Promise.all([
+    readFile(new URL("./switch-toolbox.template.html", import.meta.url), "utf8"),
+    readFile(new URL("./switch-toolbox-browser.js", import.meta.url), "utf8"),
+    readFile(new URL("./switch-toolbox-browser.css", import.meta.url), "utf8"),
+  ]);
+  assert.match(template, /id="switchBsonBinaryMode"/);
+  assert.match(template, /id="switchBsonBinaryPreviews"[^>]+aria-live="polite"/);
+  assert.match(browser, /bsonJson\.addEventListener\("input", renderBsonBinaryPreviews\)/);
+  assert.match(browser, /decodeBsonBinaryBase64\(value\.base64\)/);
+  assert.match(browser, /replaceBsonBinaryValue\(bsonJson\.value, value\.pathParts, replacement\)/);
+  assert.match(browser, /replaceInput\.type = "file"/);
+  assert.match(browser, /downloadBlob\(`bson-binary-\$\{index \+ 1\}\.bin`, bytes\)/);
+  assert.match(browser, /Invalid binary tag or Base64 encoding\. Download is disabled\./);
+  assert.match(browser, /Empty binary value/);
+  assert.match(styles, /\.switch-bson-binary-card pre/);
+});
+
+test("context-menu placement remains inside desktop and mobile viewports", () => {
+  assert.deepEqual(positionSwitchContextMenu({
+    x: 980, y: 760, width: 220, height: 180, viewportWidth: 1200, viewportHeight: 800,
+  }), { left: 972, top: 612 });
+  assert.deepEqual(positionSwitchContextMenu({
+    x: 0, y: 0, width: 220, height: 180, viewportWidth: 402, viewportHeight: 874,
+  }), { left: 8, top: 8 });
+  assert.deepEqual(positionSwitchContextMenu({
+    x: 200, y: 400, width: 220, height: 180, viewportWidth: 180, viewportHeight: 140,
+  }), { left: 8, top: 8 });
+});
+
+test("source folder indexing keeps the selected root and nested duplicate filenames", async () => {
+  const files = [
+    { name: "Main.bin", webkitRelativePath: "YWW/Stage/World1/Main.bin", arrayBuffer: async () => Uint8Array.of(1, 2).buffer },
+    { name: "Main.bin", webkitRelativePath: "YWW/Stage/World2/Main.bin", arrayBuffer: async () => Uint8Array.of(8, 9).buffer },
+    { name: "Icon.png", webkitRelativePath: "YWW/UI/Textures/Icon.png" },
+  ];
+  const root = buildSourceFolderTree(files, "YWW");
+  const findPath = (parent, path) => {
+    for (const node of parent.children) {
+      if (node.path === path) return node;
+      const found = findPath(node, path);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  assert.equal(root.isDirectory, true);
+  assert.equal(root.sourceRoot, true);
+  assert.equal(root.name, "YWW");
+  assert.equal(root.isExpanded, true);
+  assert.deepEqual(root.children.map((node) => node.name), ["Stage", "UI"]);
+  const first = findPath(root, "Stage/World1/Main.bin");
+  const second = findPath(root, "Stage/World2/Main.bin");
+  assert.equal(first.name, second.name);
+  assert.notEqual(first, second);
+  assert.equal(first.lazyFileHandle, files[0]);
+  assert.equal(second.lazyFileHandle, files[1]);
+  assert.equal(first.parent.path, "Stage/World1");
+  assert.equal(second.parent.path, "Stage/World2");
+  assert.deepEqual([...await readSwitchNodeBytes(first)], [1, 2]);
+  assert.deepEqual([...await readSwitchNodeBytes(second)], [8, 9]);
+});
+
+test("source folder indexing rejects unsafe and duplicate relative paths", () => {
+  assert.throws(() => buildSourceFolderTree([
+    { name: "outside.bin", webkitRelativePath: "YWW/../outside.bin" },
+  ], "YWW"), /safe path/);
+  assert.throws(() => buildSourceFolderTree([
+    { name: "same.bin", webkitRelativePath: "YWW/Stage/same.bin" },
+    { name: "same.bin", webkitRelativePath: "YWW/Stage/same.bin" },
+  ], "YWW"), /more than one file/);
+});
+
+test("workbench markup and handlers provide keyboard access for trees, tabs, and menus", async () => {
+  const [template, browser] = await Promise.all([
+    readFile(new URL("./switch-toolbox.template.html", import.meta.url), "utf8"),
+    readFile(new URL("./switch-toolbox-browser.js", import.meta.url), "utf8"),
+  ]);
+  assert.match(template, /id="switchFileTree" role="tree"/);
+  assert.match(template, /id="switchContextMenu" role="menu"/);
+  assert.match(template, /aria-valuemin="245"[^>]+tabindex="0"/);
+  assert.match(browser, /event\.key === "ContextMenu"/);
+  assert.match(browser, /event\.key === "F10" && event\.shiftKey/);
+  assert.match(browser, /event\.key === "ArrowDown" \|\| event\.key === "ArrowUp"/);
+  assert.match(browser, /event\.key === "ArrowRight" && node\.children\.length/);
+  assert.match(browser, /event\.key === "Home" \|\| event\.key === "End"/);
+  assert.match(browser, /role\", \"tab\"/);
+  assert.doesNotMatch(browser, /\["Export raw bytes"/);
+});
+
+test("BFLYT editor exposes safe pane-tree controls and connects them to the writer", async () => {
+  const [template, browser, styles] = await Promise.all([
+    readFile(new URL("./switch-toolbox.template.html", import.meta.url), "utf8"),
+    readFile(new URL("./switch-toolbox-browser.js", import.meta.url), "utf8"),
+    readFile(new URL("./switch-toolbox-browser.css", import.meta.url), "utf8"),
+  ]);
+  for (const id of [
+    "switchCafeDuplicatePane",
+    "switchCafeRemovePane",
+    "switchCafeParentSelect",
+    "switchCafeReparentPane",
+  ]) {
+    assert.match(template, new RegExp(`id="${id}"`));
+  }
+  assert.match(browser, /updateBflytPaneTree\(edited, operation\)/);
+  assert.match(browser, /cafeDuplicatePaneButton\.addEventListener\("click"/);
+  assert.match(browser, /cafeRemovePaneButton\.addEventListener\("click"/);
+  assert.match(browser, /cafeReparentPaneButton\.addEventListener\("click"/);
+  assert.match(browser, /encodeBflytPaneEdits\(selected\.data, edited\)/);
+  assert.match(styles, /\.switch-cafe-tree-actions/);
+});
+
+test("workbench controls keep a visible focus ring and stop animations when selection changes", async () => {
+  const [styles, browser] = await Promise.all([
+    readFile(new URL("./switch-toolbox-browser.css", import.meta.url), "utf8"),
+    readFile(new URL("./switch-toolbox-browser.js", import.meta.url), "utf8"),
+  ]);
+  assert.match(styles, /\.switch-browser-workspace :is\([^)]*\):focus-visible\{outline:2px solid/);
+  const detailsStart = browser.indexOf("  function renderDetails() {");
+  const rawEditorStart = browser.indexOf("  function renderRawHexEditor(node) {", detailsStart);
+  assert.ok(detailsStart >= 0 && rawEditorStart > detailsStart, "The workbench selection renderer should exist.");
+  assert.match(browser.slice(detailsStart, rawEditorStart), /stopBfresAnimation\(\)/);
+});
 
 function makeSarc(name = "message/readme.txt", payload = new TextEncoder().encode("hello from a local archive")) {
   const encodedName = new TextEncoder().encode(`${name}\0`);
@@ -120,6 +265,15 @@ test("opens LZ10- and LZ11-wrapped U8 archives from .arc files", () => {
   }
 });
 
+test("opens a compressed non-archive as a named child while preserving its bytes", () => {
+  const source = new TextEncoder().encode("wrapped resource payload");
+  const model = readSwitchArchive(wrapNintendoLz(source, 0x10), "content/readme.lz10");
+  assert.equal(model.format, "Compressed file");
+  assert.equal(model.entries.length, 1);
+  assert.equal(model.entries[0].path, "content/readme.bin");
+  assert.deepEqual([...model.entries[0].data], [...source]);
+});
+
 test("rebuilds edited U8 archives while preserving byte order and LZ wrapper", () => {
   const cases = [
     { source: makeU8(false), name: "raw.u8", byteOrder: "big-endian", compression: "" },
@@ -180,6 +334,26 @@ test("rebuilds edited SARC and Yaz0 archives without changing entry paths", () =
     assert.equal(reopened.compression, item.compression);
     assert.equal(reopened.entries[0].path, "folder/data.bin");
     assert.deepEqual([...reopened.entries[0].data], [7, 8, 9]);
+  }
+});
+
+test("uses the initialized WebAssembly SARC packer when rebuilding", () => {
+  let calls = 0;
+  setSwitchArchiveSarcRuntime((entries, defaultAlignment) => {
+    calls += 1;
+    assert.equal(defaultAlignment, 4);
+    assert.equal(entries[0].alignment, 4);
+    return encodeSarc(entries, { defaultAlignment });
+  });
+  try {
+    const source = readSwitchArchive(makeSarc("folder/data.bin", Uint8Array.of(1, 2)), "sample.sarc");
+    source.entries[0].data = Uint8Array.of(8, 7, 6);
+    const rebuilt = rebuildSwitchArchive(source);
+    const reopened = readSwitchArchive(rebuilt.bytes, "sample.sarc");
+    assert.equal(calls, 1);
+    assert.deepEqual([...reopened.entries[0].data], [8, 7, 6]);
+  } finally {
+    setSwitchArchiveSarcRuntime(null);
   }
 });
 
@@ -264,6 +438,25 @@ test("sorts and filters archive paths while preserving entry bytes", () => {
   assert.deepEqual(model.entries.map((entry) => entry.path), ["a/file.txt", "z/file.bin"]);
   assert.deepEqual(filterSwitchArchiveEntries(model.entries, "Z/FILE"), [model.entries[1]]);
   assert.equal(model.totalBytes, 3);
+});
+
+test("rejects archive paths that would otherwise be silently rewritten", () => {
+  const bytes = Uint8Array.of(1);
+  for (const name of ["../escape.bin", "folder/../escape.bin", "/absolute.bin", "folder//empty.bin"]) {
+    assert.throws(() => buildSwitchArchiveModel([{ name, data: bytes }]), /unsafe path/i, name);
+  }
+  assert.throws(() => buildSwitchArchiveModel([
+    { name: "folder/file.bin", data: bytes },
+    { name: "folder/file.bin", data: bytes },
+  ]), /duplicate entry path/i);
+  assert.throws(() => buildSwitchArchiveModel([
+    { name: "folder", data: bytes },
+    { name: "folder/file.bin", data: bytes },
+  ]), /conflict between a file and folder/i);
+  assert.throws(() => buildSwitchArchiveModel([
+    { name: "folder/file.bin", data: bytes },
+    { name: "folder", data: bytes },
+  ]), /conflict between a file and folder/i);
 });
 
 test("Switch Toolbox ZIP export filters nested paths and keeps exact source bytes", () => {
@@ -372,6 +565,47 @@ test("Switch Toolbox batch-renames matching archive prefixes without changing fi
   assert.throws(() => renameSwitchArchiveEntries(archive, "old", "assets/old", "assets/old"), /does not change/i);
 });
 
+test("adds, replaces, renames, deletes, rebuilds, and reopens nested U8/SARC/SZS entries", () => {
+  const sarc = encodeSarc([
+    { name: "folder/first.bin", data: Uint8Array.of(1) },
+    { name: "folder/keep.bin", data: Uint8Array.of(2) },
+  ]);
+  const u8 = encodeU8Archive([
+    { name: "Folder/first.bin", data: Uint8Array.of(1) },
+    { name: "Folder/keep.bin", data: Uint8Array.of(2) },
+  ]);
+  const cases = [
+    { source: u8, fileName: "nested.u8", deletePath: "added/deep.bin", expectedPaths: ["Folder/first.bin", "Moved/keep.bin"] },
+    { source: sarc, fileName: "nested.sarc", deletePath: "added/deep.bin", expectedPaths: ["folder/first.bin", "Moved/keep.bin"] },
+    { source: wrapYaz0Literals(sarc), fileName: "nested.szs", deletePath: "added/deep.bin", expectedPaths: ["folder/first.bin", "Moved/keep.bin"] },
+  ];
+  for (const item of cases) {
+    const model = readSwitchArchive(item.source, item.fileName);
+    model.entries = addSwitchArchiveEntries(model, [
+      { path: "added/deep.bin", data: Uint8Array.of(9) },
+    ]);
+    model.entries = replaceSwitchArchiveEntries(model, [
+      { path: item.fileName.endsWith(".u8") ? "Folder/first.bin" : "folder/first.bin", data: Uint8Array.of(7, 8) },
+    ]);
+    renameSwitchArchiveEntry(
+      model,
+      item.fileName.endsWith(".u8") ? "Folder/keep.bin" : "folder/keep.bin",
+      "Moved/keep.bin",
+    );
+    model.entries = removeSwitchArchiveEntries(model.entries, item.deletePath).remaining;
+    const reopened = readSwitchArchive(rebuildSwitchArchive(model).bytes, item.fileName);
+    assert.deepEqual(reopened.entries.map((entry) => entry.path).sort(), item.expectedPaths.sort());
+    assert.deepEqual(
+      [...reopened.entries.find((entry) => entry.path.endsWith("first.bin")).data],
+      [7, 8],
+    );
+    assert.deepEqual(
+      [...reopened.entries.find((entry) => entry.path === "Moved/keep.bin").data],
+      [2],
+    );
+  }
+});
+
 test("Switch Toolbox rejects unsafe or colliding batch additions without mutating the archive", () => {
   const archive = {
     format: "U8 archive",
@@ -430,4 +664,5 @@ test("rejects unsupported formats and Yaz0 archives over the browser expansion c
   yaz0.set(new TextEncoder().encode("Yaz0"));
   new DataView(yaz0.buffer).setUint32(4, 512 * 1024 * 1024 + 1, false);
   assert.throws(() => readSwitchArchive(yaz0), /512 MiB browser limit/i);
+  assert.throws(() => readSwitchArchive(Uint8Array.of(0x10, 4, 0, 0), "broken.lz10"), /truncated/i);
 });

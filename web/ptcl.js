@@ -235,6 +235,26 @@ export function ptclColorsToJson(parsed) {
   })));
 }
 
+/** Clamp a selected emitter's supported color keys for display in a color-key preview. */
+export function ptclColorPreview(records, recordIndex = 0) {
+  if (!Array.isArray(records)) throw new Error("PTCL color preview expects an array of emitter records.");
+  const record = records[recordIndex];
+  if (!record) return null;
+  const clampTable = (table, label) => {
+    if (!Array.isArray(table) || table.length !== 8 ||
+        table.some((color) => !Array.isArray(color) || color.length !== 4 || color.some((value) => !Number.isFinite(value)))) {
+      throw new Error(`${label} must contain 8 [R, G, B, A] number entries.`);
+    }
+    return table.map((color) => color.map((value) => Math.max(0, Math.min(1, value))));
+  };
+  return {
+    set: String(record.set ?? ""),
+    emitter: String(record.emitter ?? ""),
+    color0: clampTable(record.color0, "Color table 0"),
+    color1: clampTable(record.color1, "Color table 1"),
+  };
+}
+
 /** Apply every color record from edited JSON; records are matched by set/emitter index and name. */
 export function applyPtclColorJson(input, parsed, records) {
   if (!Array.isArray(records)) throw new Error("PTCL color JSON must be an array of emitter records.");

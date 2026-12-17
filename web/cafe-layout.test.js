@@ -7,6 +7,7 @@ import {
   shiftBflanTrackKeyframes,
   updateBflanKeyframeInspector,
   updateBflytPaneInspector,
+  updateBflytPaneTree,
 } from "./cafe-layout.js";
 
 function makeBflyt(littleEndian = true, paneSignature = "pan1") {
@@ -227,6 +228,46 @@ function makeBflytText(littleEndian = true) {
   return bytes;
 }
 
+function makeCafeSection(signature, bytes) {
+  const section = bytes.slice();
+  section.set(new TextEncoder().encode(signature), 0);
+  return section;
+}
+
+function makeMarkerSection(signature, littleEndian = true) {
+  const section = new Uint8Array(8);
+  section.set(new TextEncoder().encode(signature), 0);
+  new DataView(section.buffer).setUint32(4, section.length, littleEndian);
+  return section;
+}
+
+function makeOpaqueCafeSection(signature, payload) {
+  const section = new Uint8Array(8 + payload.length);
+  section.set(new TextEncoder().encode(signature), 0);
+  new DataView(section.buffer).setUint32(4, section.length, true);
+  section.set(payload, 8);
+  return section;
+}
+
+function wrapBflytSections(sections, { littleEndian = true, trailing = new Uint8Array() } = {}) {
+  const length = 20 + sections.reduce((sum, section) => sum + section.length, 0) + trailing.length;
+  const bytes = new Uint8Array(length);
+  const view = new DataView(bytes.buffer);
+  bytes.set(new TextEncoder().encode("FLYT"), 0);
+  view.setUint16(4, littleEndian ? 0xfffe : 0xfeff, false);
+  view.setUint16(6, 20, littleEndian);
+  view.setUint32(8, 0x08000000, littleEndian);
+  view.setUint32(12, length, littleEndian);
+  view.setUint16(16, sections.length, littleEndian);
+  let offset = 20;
+  for (const section of sections) {
+    bytes.set(section, offset);
+    offset += section.length;
+  }
+  bytes.set(trailing, offset);
+  return bytes;
+}
+
 for (const littleEndian of [true, false]) {
   test(`BFLYT pane edits preserve byte order and unknown bytes (${littleEndian ? "little" : "big"})`, () => {
     const original = makeBflyt(littleEndian);
@@ -420,19 +461,17 @@ test("BFLYT txt1 text and line alignment values rebuild in place", () => {
   assert.equal(rebuilt[20 + 93], 1);
 });
 
-test("BFLYT text-box names can be replaced without moving following data", () => {
+test("BFLYT text-box names can grow into relocated UTF-8 storage", () => {
   const original = makeBflytText();
   const parsed = extractCafeSections(original, "BFLYT");
   const edited = structuredClone(parsed.metadata.panes);
   assert.equal(edited[0].textBoxName, "Name");
   edited[0].textBoxName = "Label";
-  assert.throws(() => encodeBflytPaneEdits(original, edited), /original UTF-8 storage length/);
-  edited[0].textBoxName = "Info";
   const rebuilt = encodeBflytPaneEdits(original, edited);
   const result = extractCafeSections(rebuilt, "BFLYT").metadata.panes[0];
-  assert.equal(result.textBoxName, "Info");
-  assert.deepEqual(rebuilt.slice(0, 194), original.slice(0, 194));
-  assert.deepEqual(rebuilt.slice(198), original.slice(198));
+  assert.equal(result.textBoxName, "Label");
+  assert.ok(result.textBoxNameOffset >= 180);
+  assert.deepEqual(rebuilt.slice(28, 20 + 92), original.slice(28, 20 + 92));
 });
 
 test("BFLYT text styling fields rebuild in place while preserving unrelated sections", () => {
@@ -460,15 +499,214 @@ test("BFLYT text styling fields rebuild in place while preserving unrelated sect
   assert.throws(() => encodeBflytPaneEdits(original, edited), /unsigned color bytes/);
 });
 
-test("BFLYT txt1 text rebuild refuses different lengths and embedded terminators", () => {
+test("BFLYT txt1 text can grow while embedded terminators remain refused", () => {
   const original = makeBflytText();
   const parsed = extractCafeSections(original, "BFLYT");
   const differentLength = structuredClone(parsed.metadata.panes);
   differentLength[0].text = "Longer";
-  assert.throws(() => encodeBflytPaneEdits(original, differentLength), /original UTF-16 storage/);
+  const rebuilt = encodeBflytPaneEdits(original, differentLength);
+  assert.equal(extractCafeSections(rebuilt, "BFLYT").metadata.panes[0].text, "Longer");
   const embeddedNull = structuredClone(parsed.metadata.panes);
   embeddedNull[0].text = "Sa\0e";
   assert.throws(() => encodeBflytPaneEdits(original, embeddedNull), /null-free string/);
+});
+
+test("BFLYT grows txt1 strings and recalculates offsets, section size, and file size", () => {
+  const textSection = makeBflytText().slice(20);
+  const paddedTextSection = new Uint8Array(textSection.length + 4);
+  paddedTextSection.set(textSection);
+  paddedTextSection.set([0xd1, 0xd2, 0xd3, 0xd4], textSection.length);
+  const littleEndian = true;
+  new DataView(paddedTextSection.buffer).setUint32(4, paddedTextSection.length, littleEndian);
+  const opaqueSection = new Uint8Array(12);
+  opaqueSection.set(new TextEncoder().encode("uknw"), 0);
+  new DataView(opaqueSection.buffer).setUint32(4, opaqueSection.length, littleEndian);
+  opaqueSection.set([0x31, 0x42, 0x53, 0x64], 8);
+  const trailing = Uint8Array.of(0xe1, 0xe2, 0xe3);
+  const original = wrapBflytSections([paddedTextSection, opaqueSection], { trailing });
+  const source = extractCafeSections(original, "BFLYT");
+  const edited = structuredClone(source.metadata.panes);
+  edited[0].text = "A longer translated caption";
+  edited[0].textBoxName = "TranslatedName";
+
+  const rebuilt = encodeBflytPaneEdits(original, edited);
+  const reopened = extractCafeSections(rebuilt, "BFLYT");
+  const pane = reopened.metadata.panes[0];
+  assert.equal(pane.text, "A longer translated caption");
+  assert.equal(pane.textBoxName, "TranslatedName");
+  assert.ok(reopened.sections[0].size > paddedTextSection.length);
+  assert.equal(new DataView(rebuilt.buffer).getUint32(12, littleEndian), rebuilt.length);
+  assert.deepEqual(reopened.entries.find((entry) => entry.signature === "uknw").data, opaqueSection);
+  assert.deepEqual(reopened.entries.find((entry) => entry.signature === "trailing").data, trailing);
+  assert.deepEqual(
+    reopened.entries.find((entry) => entry.signature === "txt1").data.slice(textSection.length, textSection.length + 4),
+    Uint8Array.of(0xd1, 0xd2, 0xd3, 0xd4),
+  );
+  assert.ok(pane.textOffset >= paddedTextSection.length);
+  assert.ok(pane.textBoxNameOffset >= pane.textOffset + pane.textLengthBytes);
+});
+
+test("BFLYT relocates multibyte txt1 text in big-endian layouts", () => {
+  const original = makeBflytText(false);
+  const edited = structuredClone(extractCafeSections(original, "BFLYT").metadata.panes);
+  edited[0].text = "世界の表示";
+  edited[0].textBoxName = "名前";
+  const rebuilt = encodeBflytPaneEdits(original, edited);
+  const reopened = extractCafeSections(rebuilt, "BFLYT");
+  assert.equal(reopened.metadata.byteOrder, "big-endian");
+  assert.equal(reopened.metadata.panes[0].text, "世界の表示");
+  assert.equal(reopened.metadata.panes[0].textBoxName, "名前");
+});
+
+test("BFLYT recognized pane nesting reopens after edits and preserves boundary sections", () => {
+  const paneSection = makeBflyt(true).slice(20);
+  const sections = [
+    makeCafeSection("pan1", paneSection),
+    makeMarkerSection("pas1"),
+    makeCafeSection("pic1", paneSection),
+    makeMarkerSection("pas1"),
+    makeCafeSection("pan1", paneSection),
+    makeMarkerSection("pae1"),
+    makeCafeSection("pic1", paneSection),
+    makeMarkerSection("pae1"),
+    makeCafeSection("pan1", paneSection),
+  ];
+  const original = wrapBflytSections(sections);
+  const parsed = extractCafeSections(original, "BFLYT");
+  assert.equal(parsed.metadata.paneHierarchyStatus, "supported");
+  assert.deepEqual(parsed.metadata.paneHierarchy.map(({ sectionIndex, parentSectionIndex, depth }) =>
+    [sectionIndex, parentSectionIndex, depth]), [
+    [0, null, 0],
+    [2, 0, 1],
+    [4, 2, 2],
+    [6, 0, 1],
+    [8, null, 0],
+  ]);
+  assert.deepEqual(parsed.metadata.paneHierarchy[0].childSectionIndices, [2, 6]);
+  const edited = structuredClone(parsed.metadata.panes);
+  edited[2].width = 256;
+  const rebuilt = encodeBflytPaneEdits(original, edited);
+  const reopened = extractCafeSections(rebuilt, "BFLYT");
+  assert.equal(reopened.metadata.panes[2].width, 256);
+  assert.deepEqual(reopened.metadata.paneHierarchy, parsed.metadata.paneHierarchy);
+  assert.deepEqual(reopened.entries.filter((entry) => ["pas1", "pae1"].includes(entry.signature))
+    .map((entry) => entry.data), parsed.entries.filter((entry) => ["pas1", "pae1"].includes(entry.signature))
+    .map((entry) => entry.data));
+});
+
+test("BFLYT pane trees can add a copied child and rebuild sizes and markers", () => {
+  const unknown = makeOpaqueCafeSection("uNKn", new Uint8Array([0x91, 0x92, 0x93, 0x94]));
+  const original = wrapBflytSections([
+    unknown,
+    makeCafeSection("pan1", makeBflyt(true).slice(20)),
+    makeOpaqueCafeSection("mAt1", new Uint8Array([0x44, 0x55, 0x66, 0x77])),
+  ]);
+  const source = extractCafeSections(original, "BFLYT");
+  const tree = {
+    panes: structuredClone(source.metadata.panes),
+    paneHierarchy: source.metadata.panes.map((pane) => ({
+      sectionIndex: pane.sectionIndex,
+      parentSectionIndex: null,
+      depth: 0,
+      childSectionIndices: [],
+    })),
+  };
+  const edited = updateBflytPaneTree(tree, { type: "add", sectionIndex: 1 });
+  const rebuilt = encodeBflytPaneEdits(original, edited);
+  const reopened = extractCafeSections(rebuilt, "BFLYT");
+  assert.equal(reopened.metadata.panes.length, 2);
+  assert.deepEqual(reopened.metadata.paneHierarchy.map(({ parentSectionIndex, depth }) =>
+    [parentSectionIndex, depth]), [[null, 0], [1, 1]]);
+  assert.equal(reopened.metadata.panes[1].name, "Root Copy");
+  assert.equal(reopened.metadata.sectionCount, 6);
+  assert.equal(new DataView(rebuilt.buffer, rebuilt.byteOffset, rebuilt.byteLength).getUint32(12, true), rebuilt.length);
+  const unknownAfter = reopened.entries.find((entry) => entry.signature === "uNKn");
+  assert.deepEqual(unknownAfter.data, unknown);
+  assert.deepEqual(reopened.entries.find((entry) => entry.signature === "mAt1").data,
+    source.entries.find((entry) => entry.signature === "mAt1").data);
+});
+
+test("BFLYT pane trees can reparent and remove subtrees without changing unknown sections", () => {
+  const original = wrapBflytSections([
+    makeOpaqueCafeSection("uNKn", new Uint8Array([1, 2, 3, 4])),
+    makeCafeSection("pan1", makeBflyt(true).slice(20)),
+    makeMarkerSection("pas1"),
+    makeCafeSection("pic1", makeBflyt(true, "pic1").slice(20)),
+    makeMarkerSection("pae1"),
+    makeCafeSection("bnd1", makeBflyt(true, "bnd1").slice(20)),
+    makeOpaqueCafeSection("mAt1", new Uint8Array([5, 4, 3, 2])),
+  ]);
+  const source = extractCafeSections(original, "BFLYT");
+  const tree = { panes: structuredClone(source.metadata.panes), paneHierarchy: structuredClone(source.metadata.paneHierarchy) };
+  const reparented = updateBflytPaneTree(tree, { type: "reparent", sectionIndex: 3, parentSectionIndex: 5 });
+  const rebuilt = encodeBflytPaneEdits(original, reparented);
+  const reopened = extractCafeSections(rebuilt, "BFLYT");
+  assert.deepEqual(reopened.metadata.paneHierarchy.map(({ sectionIndex, parentSectionIndex, depth }) =>
+    [sectionIndex, parentSectionIndex, depth]), [[1, null, 0], [2, null, 0], [4, 2, 1]]);
+  const removed = updateBflytPaneTree({
+    panes: structuredClone(reopened.metadata.panes),
+    paneHierarchy: structuredClone(reopened.metadata.paneHierarchy),
+  }, { type: "remove", sectionIndex: 2 });
+  const withoutSubtree = extractCafeSections(encodeBflytPaneEdits(rebuilt, removed), "BFLYT");
+  assert.equal(withoutSubtree.metadata.panes.length, 1);
+  assert.equal(withoutSubtree.metadata.paneHierarchyStatus, "not-encoded");
+  assert.deepEqual(withoutSubtree.entries.find((entry) => entry.signature === "uNKn").data,
+    source.entries.find((entry) => entry.signature === "uNKn").data);
+  assert.deepEqual(withoutSubtree.entries.find((entry) => entry.signature === "mAt1").data,
+    source.entries.find((entry) => entry.signature === "mAt1").data);
+});
+
+for (const littleEndian of [true, false]) {
+  test(`BFLYT pane hierarchy rebuild respects ${littleEndian ? "little" : "big"}-endian section sizes`, () => {
+    const original = wrapBflytSections([
+      makeCafeSection("pan1", makeBflyt(littleEndian).slice(20)),
+      makeMarkerSection("pas1", littleEndian),
+      makeCafeSection("pic1", makeBflyt(littleEndian, "pic1").slice(20)),
+      makeMarkerSection("pae1", littleEndian),
+      makeCafeSection("bnd1", makeBflyt(littleEndian, "bnd1").slice(20)),
+    ], { littleEndian });
+    const parsed = extractCafeSections(original, "BFLYT");
+    const edited = updateBflytPaneTree({
+      panes: structuredClone(parsed.metadata.panes),
+      paneHierarchy: structuredClone(parsed.metadata.paneHierarchy),
+    }, { type: "reparent", sectionIndex: 2, parentSectionIndex: 4 });
+    const rebuilt = encodeBflytPaneEdits(original, edited);
+    const reopened = extractCafeSections(rebuilt, "BFLYT");
+    assert.equal(reopened.metadata.byteOrder, littleEndian ? "little-endian" : "big-endian");
+    assert.deepEqual(reopened.metadata.paneHierarchy.map(({ parentSectionIndex, depth }) =>
+      [parentSectionIndex, depth]), [[null, 0], [null, 0], [1, 1]]);
+    for (const entry of reopened.entries.filter((item) => Number.isInteger(item.sectionIndex))) {
+      assert.equal(new DataView(entry.data.buffer, entry.data.byteOffset, entry.data.byteLength)
+        .getUint32(4, littleEndian), entry.size);
+    }
+    assert.equal(new DataView(rebuilt.buffer, rebuilt.byteOffset, rebuilt.byteLength)
+      .getUint32(12, littleEndian), rebuilt.length);
+  });
+}
+
+test("BFLYT pane tree editor rejects cycles and removing the last pane", () => {
+  const original = makeBflyt();
+  const pane = extractCafeSections(original, "BFLYT").metadata.panes[0];
+  const tree = {
+    panes: [pane],
+    paneHierarchy: [{ sectionIndex: pane.sectionIndex, parentSectionIndex: null, depth: 0, childSectionIndices: [] }],
+  };
+  assert.throws(() => updateBflytPaneTree(tree, { type: "remove", sectionIndex: pane.sectionIndex }), /at least one/);
+  const withChild = updateBflytPaneTree(tree, { type: "add", sectionIndex: pane.sectionIndex });
+  const childId = withChild.panes[1].sectionIndex;
+  assert.throws(() => updateBflytPaneTree(withChild, {
+    type: "reparent", sectionIndex: pane.sectionIndex, parentSectionIndex: childId,
+  }), /itself or one of its descendants/);
+});
+
+test("BFLYT ambiguous nesting markers do not produce a fabricated pane tree", () => {
+  const paneSection = makeBflyt(true).slice(20);
+  const parsed = extractCafeSections(wrapBflytSections([
+    makeMarkerSection("pas1"),
+    paneSection,
+  ]), "BFLYT");
+  assert.equal(parsed.metadata.paneHierarchyStatus, "unavailable");
+  assert.equal(parsed.metadata.paneHierarchy, null);
 });
 
 test("BFLAN editor refuses changes to curve layout and values outside signed 16-bit", () => {

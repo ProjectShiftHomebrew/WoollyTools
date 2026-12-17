@@ -208,6 +208,30 @@ test("MAPBIN name editing checks byte limits and refuses unresolved references",
   assert.throws(() => updateMapbinNodeName(data, object, "Changed"), /plain-text name/i);
 });
 
+test("MAPBIN rebuild refuses unresolved table references and null-containing strings", () => {
+  const unresolved = emptyMapbin(4.75);
+  unresolved.root.children.MapPolySet = [{
+    nodeType: 1,
+    nodeKind: "MapPolySet",
+    data: {
+      line: {
+        start: { x: 0, y: 0 },
+        end: { x: 1, y: 1 },
+        collisionNormal: { x: 0, y: 1 },
+      },
+      collisionType: { unresolvedIndex: 12 },
+      unk3: 0,
+    },
+    children: {},
+  }];
+  assert.throws(() => encodeMapbin(unresolved), /unresolved MAPBIN table index 12/i);
+
+  const nullName = emptyMapbin(4.75);
+  addMapbinNode(nullName, "MapLocator", 0, 0, "valid");
+  nullName.root.children.MapLocator[0].data.name = "not\0representable";
+  assert.throws(() => encodeMapbin(nullName), /cannot contain a null character/i);
+});
+
 test("deletes only the selected MAPBIN node and rebuilds the remaining level data", () => {
   const data = emptyMapbin(4.75);
   addMapbinNode(data, "MapObjSet", 10, 20, "KeepMe");

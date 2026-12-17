@@ -34,7 +34,12 @@ import {
   writeMerinoObjectParameter,
 } from "./merino-object-catalog.js";
 import { parseMerinoImageCatalog, resolveMerinoObjectImage } from "./merino-image-catalog.js";
-import { rebuildBsonJson } from "./switch-toolbox-browser.js";
+import {
+  decodeBsonBinaryBase64,
+  listBsonBinaryValues,
+  replaceBsonBinaryValue,
+  rebuildBsonJson,
+} from "./switch-toolbox-browser.js";
 import "./merino-browser.css";
 
 await initWasm();
@@ -73,6 +78,8 @@ const objectParameterDescription = $("#merinoObjectParameterDescription");
 const objectParameterFields = $("#merinoObjectParameterFields");
 const bsonJson = $("#merinoBsonJson");
 const bsonInfo = $("#merinoBsonInfo");
+const bsonBinaryMode = $("#merinoBsonBinaryMode");
+const bsonBinaryPreviews = $("#merinoBsonBinaryPreviews");
 const encoder = { encode: (json, version, byteOrder) => encode_bson(json, version, byteOrder) };
 
 const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
@@ -85,6 +92,7 @@ let bsonHeader = null;
 let objectCatalog = null;
 let imageCatalog = null;
 let objectImageRaw = "";
+let cachedCatalogs = null;
 const objectImageCache = new Map();
 let activeKind = null;
 let imagePreviewUrl = "";
@@ -102,7 +110,6 @@ const deleteGfaEntryButton = $("#merinoDeleteGfaEntry");
 const MERINO_OBJECT_DATA_URL = "https://raw.githubusercontent.com/Swiftshine/yww-objectdb/main/objectdata.json";
 const MERINO_IMAGE_DATA_URL = "https://raw.githubusercontent.com/Swiftshine/yww-merino-image/main/imagedata.json";
 const MERINO_IMAGE_BASE_URL = "https://raw.githubusercontent.com/Swiftshine/yww-merino-image/main/image";
-const MERINO_CATALOG_CACHE_KEY = "woollytools:merino:catalogs:v1";
 
 function selectedGfaAddFiles() {
   return [...(gfaAddFiles.files || []), ...(gfaAddFolder.files || [])];
@@ -146,15 +153,11 @@ function applyMerinoCatalogs(objectJson, imageJson, sourceLabel) {
   imageCatalog = parsedImages.catalog;
   objectImageRaw = typeof imageJson === "string" ? imageJson : JSON.stringify(imageJson);
   objectImageCache.clear();
-  try {
-    localStorage.setItem(MERINO_CATALOG_CACHE_KEY, JSON.stringify({
-      objectJson: typeof objectJson === "string" ? objectJson : JSON.stringify(objectJson),
-      imageJson: objectImageRaw,
-      sourceLabel,
-    }));
-  } catch {
-    // The catalog remains active for this tab when browser storage is unavailable.
-  }
+  cachedCatalogs = {
+    objectJson: typeof objectJson === "string" ? objectJson : JSON.stringify(objectJson),
+    imageJson: objectImageRaw,
+    sourceLabel,
+  };
   if (mapbinEditor) mapbinEditor.setNodeImageResolver(getMerinoCanvasImage);
   objectCatalogInfo.textContent = `${sourceLabel} · ${parsedObjects.objectCount.toLocaleString()} objects, ${parsedObjects.parameterCount.toLocaleString()} settings, ${parsedImages.objectCount.toLocaleString()} sprites; images load only when used.`;
   return { parsedObjects, parsedImages };
@@ -162,7 +165,7 @@ function applyMerinoCatalogs(objectJson, imageJson, sourceLabel) {
 
 function restoreMerinoCatalogs() {
   try {
-    const cached = JSON.parse(localStorage.getItem(MERINO_CATALOG_CACHE_KEY) || "null");
+    const cached = cachedCatalogs;
     if (!cached?.objectJson || !cached?.imageJson) return;
     applyMerinoCatalogs(cached.objectJson, cached.imageJson, cached.sourceLabel || "Saved Merino data");
   } catch (error) {
@@ -562,16 +565,111 @@ function renderBson() {
   if (!isBsonFile) {
     bsonHeader = null;
     bsonJson.value = "";
+    bsonBinaryPreviews.replaceChildren();
     return;
   }
   try {
     bsonHeader = getBsonHeader(entry.data);
     bsonJson.value = decode_bson(entry.data, true);
+    renderBsonBinaryPreviews();
     bsonInfo.textContent = `Good-Feel BSON v${bsonHeader.version} · ${bsonHeader.byteOrder}. Editing a selected archive entry updates the in-memory GFA copy only.`;
     setStatus(`Loaded ${entry.name} as Good-Feel BSON.`, "success");
   } catch (error) {
     bsonHeader = null;
+    bsonBinaryPreviews.replaceChildren();
     bsonInfo.textContent = `Could not open BSON: ${error.message || String(error)}`;
+  }
+}
+
+function renderBsonBinaryPreviews() {
+  bsonBinaryPreviews.replaceChildren();
+  let values;
+  try {
+    values = listBsonBinaryValues(bsonJson.value);
+  } catch (error) {
+    const message = document.createElement("small");
+    message.textContent = `Binary previews unavailable until the JSON is valid: ${error.message || String(error)}`;
+    bsonBinaryPreviews.append(message);
+    return;
+  }
+  if (!values.length) {
+    const message = document.createElement("small");
+    message.textContent = "No tagged BSON binary values in the current JSON.";
+    bsonBinaryPreviews.append(message);
+    return;
+  }
+  for (const [index, value] of values.entries()) {
+    const card = document.createElement("section");
+    card.className = "merino-bson-binary-card";
+    const heading = document.createElement("strong");
+    heading.textContent = value.path;
+    const detail = document.createElement("small");
+    const preview = document.createElement("pre");
+    const downloadButton = document.createElement("button");
+    const replaceButton = document.createElement("button");
+    const replaceInput = document.createElement("input");
+    downloadButton.type = "button";
+    downloadButton.textContent = "Download exact bytes";
+    downloadButton.disabled = !value.valid;
+    replaceButton.type = "button";
+    replaceButton.textContent = "Replace from file";
+    replaceButton.disabled = !value.valid;
+    replaceButton.setAttribute("aria-label", `Replace ${value.path} from file`);
+    replaceInput.type = "file";
+    replaceInput.hidden = true;
+    replaceInput.tabIndex = -1;
+    const sourceEntry = selectedEntry;
+    if (!value.valid) {
+      detail.textContent = "Invalid binary tag or Base64 encoding. Download is disabled.";
+      preview.textContent = "No bytes were decoded.";
+    } else {
+      detail.textContent = value.byteLength === 0
+        ? "Empty binary value · 0 bytes."
+        : `${value.byteLength.toLocaleString()} bytes.`;
+      if (value.byteLength === 0) {
+        preview.textContent = "Empty binary value.";
+      } else {
+        const bytes = decodeBsonBinaryBase64(value.base64, 2048);
+        const truncated = bytes.length < value.byteLength;
+        if (bsonBinaryMode.value === "text") {
+          try {
+            preview.textContent = new TextDecoder("utf-8", { fatal: true }).decode(bytes, { stream: truncated }) +
+              (truncated ? "\n… preview truncated; download the full value" : "");
+          } catch {
+            preview.textContent = "This payload is not valid UTF-8 text. Switch to hexadecimal preview.";
+          }
+        } else {
+          const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(" ");
+          preview.textContent = hex + (truncated ? "\n… preview truncated; download the full value" : "");
+        }
+      }
+    }
+    downloadButton.addEventListener("click", () => {
+      if (!selectedEntry || !value.valid) return;
+      const bytes = decodeBsonBinaryBase64(value.base64);
+      download(`${selectedEntry.name.split("/").pop()}.binary-${index + 1}.bin`, bytes);
+      setStatus(`Downloaded ${value.path} as ${bytes.length.toLocaleString()} exact bytes.`, "success");
+    });
+    replaceButton.addEventListener("click", () => replaceInput.click());
+    replaceInput.addEventListener("change", async () => {
+      const file = replaceInput.files?.[0];
+      if (!file) return;
+      try {
+        const replacement = new Uint8Array(await file.arrayBuffer());
+        if (selectedEntry !== sourceEntry || activeKind !== "bson") {
+          throw new Error("The selected BSON file changed before the replacement finished loading.");
+        }
+        bsonJson.value = replaceBsonBinaryValue(bsonJson.value, value.pathParts, replacement);
+        renderBsonBinaryPreviews();
+        setStatus(`Replaced ${value.path} with ${file.name} (${replacement.length.toLocaleString()} bytes).`, "success");
+      } catch (error) {
+        setStatus(`Could not replace ${value.path}: ${error.message || String(error)}`, "error");
+      } finally {
+        replaceInput.value = "";
+      }
+    });
+    card.append(heading, detail, preview, replaceButton, replaceInput, downloadButton);
+    bsonBinaryPreviews.append(card);
   }
 }
 
@@ -1042,11 +1140,14 @@ $("#merinoRebuildBson").addEventListener("click", () => {
     setStatus(`BSON rebuild refused: ${error.message || String(error)}`, "error");
   }
 });
+bsonJson.addEventListener("input", renderBsonBinaryPreviews);
+bsonBinaryMode.addEventListener("change", renderBsonBinaryPreviews);
 $("#merinoImportJsonButton").addEventListener("click", () => $("#merinoImportJson").click());
 $("#merinoImportJson").addEventListener("change", async () => {
   const file = $("#merinoImportJson").files?.[0];
   if (!file) return;
   bsonJson.value = await file.text();
+  renderBsonBinaryPreviews();
   setStatus(`Imported ${file.name} into the BSON editor. Validate before rebuilding.`, "success");
 });
 $("#merinoExportJson").addEventListener("click", () => {

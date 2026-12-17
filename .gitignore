@@ -3,6 +3,14 @@
 /web/downloads
 /web/.studio-build-input.html
 /web/.studio-build-output
+/web/.switch-toolbox-build-input.html
+/web/.switch-toolbox-build-output
+/web/.merino-build-input.html
+/web/.merino-build-output
+/web/.miyamoto-build-input.html
+/web/.miyamoto-build-output
+/web/.spotlight-build-input.html
+/web/.spotlight-build-output
 /web/merino
 /web/miyamoto
 /web/spotlight

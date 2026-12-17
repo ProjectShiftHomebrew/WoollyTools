@@ -5,6 +5,7 @@ import { build } from "vite";
 import { viteSingleFile } from "vite-plugin-singlefile";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
+import { validateStandaloneHtml } from "./standalone-html-checks.mjs";
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.resolve(packageDir, "../web");
@@ -18,6 +19,7 @@ const miyamotoTempInput = path.join(webDir, ".miyamoto-build-input.html");
 const miyamotoTempOutput = path.join(webDir, ".miyamoto-build-output");
 const spotlightTempInput = path.join(webDir, ".spotlight-build-input.html");
 const spotlightTempOutput = path.join(webDir, ".spotlight-build-output");
+const studioVersion = JSON.parse(await readFile(path.resolve(packageDir, "../package.json"), "utf8")).version;
 const downloadDir = path.join(webDir, "downloads");
 const outputFile = path.join(downloadDir, "WoollyTools-Studio.html");
 const switchOutputFile = path.join(webDir, "switch-toolbox/index.html");
@@ -68,7 +70,7 @@ const offlineBootstrap = `
     return nativeXhrOpen.call(this, method, url, ...rest);
   };
   const footer = document.querySelector(".footnote");
-  if (footer) footer.innerHTML = '<div><span class="dot"></span><b>Offline processing</b><p>Available local tools run on this device. No archive or texture is uploaded.</p></div><div><span class="dot"></span><b>Included runtime</b><p>WASM, ZIP support, and the GTX Python runtime are bundled in this file.</p></div><div><span class="dot"></span><b>Editor scope</b><p>Version 1.0.0 includes Switch WebBox. Other editors are Coming Soon.</p></div>';
+  if (footer) footer.innerHTML = '<div><span class="dot"></span><b>Offline processing</b><p>Available local tools run on this device. No archive or texture is uploaded.</p></div><div><span class="dot"></span><b>Included runtime</b><p>WASM, ZIP support, and the GTX Python runtime are bundled in this file.</p></div><div><span class="dot"></span><b>Editor scope</b><p>Version ${studioVersion} includes Switch WebBox. Other editors are Coming Soon.</p></div>';
   const style = document.createElement("style");
   style.textContent = [
     '.offline-studio-notice{margin:16px auto;padding:12px 16px;max-width:1160px;border:1px solid #83a99e;border-radius:12px;background:#edf7f2;color:#193f38;font:600 14px/1.5 system-ui,sans-serif}',
@@ -113,7 +115,7 @@ if (!originalHtml.includes(appScript)) {
 }
 
 const buildHtml = originalHtml
-  .replace("<title>WoollyTools — GFA Workshop</title>", "<title>WoollyTools Studio — Offline Edition</title>")
+  .replace("<title>WoollyTools — GFA Workshop</title>", `<title>WoollyTools Studio v${studioVersion} — Offline Edition</title>`)
   .replace(
     /<section class="tool-card private-library" id="privateLibrary"[\s\S]*?<\/section>/,
     "",
@@ -163,17 +165,9 @@ try {
   html = html.replaceAll("/api/woollytools/", "/offline-disabled/");
   html = html.replaceAll("https://cdn.jsdelivr.net/pyodide/v", "offline://runtime-disabled/");
   html = html.replaceAll("https://accounts.google.com", "offline://account-disabled");
-  if (/<(?:script|link)[^>]+(?:src|href)="\.\/(?:app\.js|studio-entry\.js|styles\.css|vendor\/)/i.test(html)) {
-    throw new Error("The standalone HTML still references a local external script or stylesheet.");
-  }
-  if (html.includes("cdn.jsdelivr.net") || html.includes("googleapis.com")) {
-    const matches = [...html.matchAll(/.{0,80}(?:cdn\.jsdelivr\.net|googleapis\.com).{0,80}/g)]
-      .slice(0, 4)
-      .map(([match]) => match);
-    throw new Error(`The standalone HTML contains a remote runtime reference: ${matches.join(" | ")}`);
-  }
+  validateStandaloneHtml(html);
   await writeFile(outputFile, html);
-  console.info(`Built ${outputFile} (${(Buffer.byteLength(html) / 1024 / 1024).toFixed(1)} MiB).`);
+  console.info(`Built ${outputFile} (${Buffer.byteLength(html)} bytes, ${(Buffer.byteLength(html) / 1024 / 1024).toFixed(2)} MiB).`);
 
   const switchTemplate = await readFile(path.join(webDir, "switch-toolbox.template.html"), "utf8");
   const switchEntry = '<script type="module" src="./switch-toolbox-entry.js"></script>';
@@ -327,12 +321,16 @@ try {
   );
   const embeddedSpotlight = `<script id="embeddedSpotlightGzip" type="application/octet-stream">${gzipSync(Buffer.from(embeddedSpotlightSource)).toString("base64")}</script>`;
   html = html.replace("</body>", `${embeddedSpotlight}</body>`);
+  const finalValidation = validateStandaloneHtml(html);
   await writeFile(outputFile, html);
+  const outputBytes = Buffer.byteLength(html);
+  console.info(`Validated final standalone HTML with ${finalValidation.embeddedWasmCount} embedded WASM binaries.`);
+  console.info(`Final standalone output: ${outputFile} (${outputBytes} bytes, ${(outputBytes / 1024 / 1024).toFixed(2)} MiB).`);
   console.info(`Embedded Spotlight offline page (${(Buffer.byteLength(embeddedSpotlight) / 1024).toFixed(0)} KiB compressed and encoded).`);
 
   const finalBytes = await readFile(outputFile);
   const updateManifest = {
-    version: "1.0.0",
+    version: studioVersion,
     url: "../downloads/WoollyTools-Studio.html",
     sha256: createHash("sha256").update(finalBytes).digest("hex"),
   };

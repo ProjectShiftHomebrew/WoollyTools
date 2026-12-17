@@ -1,8 +1,5 @@
-# WoollyTools — browser GFA workshop 
----
-### NOTE: AI WAS USED IN TRANSALATION OF LIBRARIES OF SWITCH WEBBOX IF YOU DONT LIKE AI YOU DONT HAVE TO USE
-# thanks <3 :)
----
+# WoollyTools — browser GFA workshop
+
 WoollyTools is a browser interface around the **same Rust `gfarch` library used by Tangle**. It compiles that Rust library to WebAssembly and replaces Tangle's command-line interface with a browser UI.
 
 It currently provides:
@@ -36,9 +33,17 @@ The bulk extractor uploads one archive or a selected folder to the Replit API, r
 
 GTX texture conversion uses [GTX Extractor v5.4 by AboodXD](https://github.com/aboood40091/GTX-Extractor), licensed under GNU GPL v3. Its Python decoder runs in Pyodide in the browser; the first conversion downloads the Python runtime from jsDelivr. Texture files remain local to the browser. The supplied `web/gtx-extractor/` source and license are included, and the project is distributed under GPL-3.0; see `LICENSE`.
 
-## Published repository
+## Deploy from a Chromebook
 
-This repository keeps the editor source and the standalone offline build on separate branches. It does not include an active GitHub Pages deployment workflow. Use the `release/1.0.0` branch for the offline WoollyTools Studio file.
+1. Download and unzip this project.
+2. Create a new **public** GitHub repository named `WoollyTools`.
+3. Upload all files and folders from this ZIP to the repository's `main` branch. Keep the `.github/workflows/deploy.yml` file; GitHub may hide `.github` in some upload interfaces, so use **Add file → Create new file** if needed, or upload the repository using GitHub's web upload.
+4. Open the repository's **Actions** tab. The workflow named **Build WebAssembly and deploy WoollyTools** should start automatically.
+5. Wait for the workflow to finish successfully.
+6. Open **Settings → Pages** and make sure the publishing source is **GitHub Actions**.
+7. Open the deployed Pages URL. The Rust/WASM engine should show as ready.
+
+No Rust installation, Linux, terminal, or Chromebook developer mode is required. GitHub Actions performs the Rust-to-WASM build remotely.
 
 ## Local development
 
@@ -52,6 +57,34 @@ wasm-pack build --release --target web --out-dir web/pkg .
 The project root contains `Cargo.toml`, so pass `.` as the crate path; `--manifest-path`
 is a Cargo option rather than a `wasm-pack build` option. Serve the `web` folder
 over HTTP (not `file://`) after building.
+
+## Verification
+
+Run the complete automated verification gate from the workspace root:
+
+```sh
+pnpm --filter @workspace/woollytools run test:release
+```
+
+The gate runs Rust and JavaScript tests, browser/editor integration tests, all
+eight named binary round-trip suites, the workspace typecheck, production build,
+and standalone offline-browser test. It prints each command's actual exit
+status, pass/fail totals, and round-trip suite totals; any failed stage or
+missing round-trip suite makes the command fail. The BFRES suite verifies the
+synthetic static, unskinned geometry path only; dynamic vertex-count changes,
+new shapes, skinning, and full BFRES/RLT rebuilding remain unsupported.
+
+Run the separate clean-checkout smoke matrix with:
+
+```sh
+pnpm --filter @workspace/woollytools run test:branches
+```
+
+It clones the five published editor branches independently, builds their
+WebAssembly runtime where needed, and opens each entry page in Chromium with
+external DNS blocked. Synthetic fixtures exercise GFA extraction, SARC
+browsing, GFA renaming, SZS rebuilding, and BYML editing; the JSON report lists
+each branch's result and commit.
 
 ## Run on Replit
 

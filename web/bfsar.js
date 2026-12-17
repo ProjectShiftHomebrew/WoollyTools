@@ -1,3 +1,5 @@
+import { readNintendoAudio } from "./nintendo-audio.js";
+
 const decoder = new TextDecoder("ascii");
 const SECTION_NAMES = new Map([
   [0x2000, "STRG"],
@@ -16,6 +18,81 @@ function requireRange(bytes, offset, length, label) {
   ) {
     throw new Error(`The BFSAR file is truncated at ${label}.`);
   }
+}
+
+function appendToFileSection({
+  bytes,
+  fileSection,
+  sections,
+  payloadReferenceOffset,
+  payloadSizeOffset,
+  replacement,
+  littleEndian,
+  declaredSize,
+  formatName,
+  isSupportedSection,
+}) {
+  if (
+    !fileSection ||
+    declaredSize !== bytes.length ||
+    fileSection.sectionHeaderSize !== fileSection.size ||
+    fileSection.offset + fileSection.size > declaredSize
+  ) {
+    throw new RangeError(`The ${formatName} layout cannot be relocated safely.`);
+  }
+
+  const ordered = [...sections].sort((a, b) => a.offset - b.offset);
+  for (let index = 0; index < ordered.length; index += 1) {
+    const section = ordered[index];
+    if (
+      !isSupportedSection(section) ||
+      section.sectionHeaderSize !== section.size ||
+      (index > 0 && ordered[index - 1].offset + ordered[index - 1].size > section.offset)
+    ) {
+      throw new RangeError(`The ${formatName} layout cannot be relocated safely.`);
+    }
+  }
+  if (!sections.includes(fileSection)) {
+    throw new RangeError(`The ${formatName} layout cannot be relocated safely.`);
+  }
+
+  const insertionOffset = fileSection.offset + fileSection.size;
+  if (sections.some((section) => section !== fileSection && section.offset < insertionOffset && section.offset + section.size > fileSection.offset)) {
+    throw new RangeError(`The ${formatName} layout cannot be relocated safely.`);
+  }
+  const shiftedSections = sections.filter((section) => section.offset >= insertionOffset);
+  const payloadOffset = Math.ceil(insertionOffset / 0x20) * 0x20;
+  const addedSize = Math.ceil((payloadOffset - insertionOffset + replacement.length) / 0x20) * 0x20;
+  const nextFileSectionSize = fileSection.size + addedSize;
+  if (
+    !Number.isSafeInteger(addedSize) ||
+    payloadOffset - (fileSection.offset + 8) > 0xffffffff ||
+    nextFileSectionSize > 0xffffffff ||
+    bytes.length + addedSize > 0xffffffff
+  ) {
+    throw new RangeError(`The rebuilt ${formatName} would exceed its 32-bit addressable size.`);
+  }
+
+  const output = new Uint8Array(bytes.length + addedSize);
+  output.set(bytes.subarray(0, insertionOffset));
+  output.set(bytes.subarray(insertionOffset), insertionOffset + addedSize);
+  output.set(replacement, payloadOffset);
+  const view = new DataView(output.buffer);
+  const adjustedReferenceOffset = payloadReferenceOffset >= insertionOffset
+    ? payloadReferenceOffset + addedSize
+    : payloadReferenceOffset;
+  const adjustedSizeOffset = payloadSizeOffset >= insertionOffset
+    ? payloadSizeOffset + addedSize
+    : payloadSizeOffset;
+  view.setUint32(adjustedReferenceOffset, payloadOffset - (fileSection.offset + 8), littleEndian);
+  view.setUint32(adjustedSizeOffset, replacement.length, littleEndian);
+  view.setUint32(fileSection.entryOffset + 8, nextFileSectionSize, littleEndian);
+  view.setUint32(fileSection.offset + 4, nextFileSectionSize, littleEndian);
+  for (const section of shiftedSections) {
+    view.setUint32(section.entryOffset + 4, section.offset + addedSize, littleEndian);
+  }
+  view.setUint32(12, output.length, littleEndian);
+  return output;
 }
 
 /**
@@ -77,6 +154,7 @@ export function extractBfsarSections(input) {
     const safeName = (SECTION_NAMES.get(id) || signature).replace(/[^a-z0-9_-]/gi, "_");
     sections.push({
       id,
+      entryOffset,
       name: `sections/${String(index + 1).padStart(3, "0")}_${safeName}.bin`,
       signature,
       offset,
@@ -142,8 +220,9 @@ export function extractBfsarSections(input) {
       reconstructionOrder: entries.map((entry) => entry.name),
     },
     entries,
-    sections: sections.map(({ id, name, signature, offset, size, sectionHeaderSize }) => ({
+    sections: sections.map(({ id, entryOffset, name, signature, offset, size, sectionHeaderSize }) => ({
       id,
+      entryOffset,
       name,
       knownSectionName: SECTION_NAMES.get(id) || null,
       signature,
@@ -307,7 +386,14 @@ export function extractBfsarAudio(input) {
       fileEntries.push(null);
       continue;
     }
-    fileEntries.push({ index, offset, size, absoluteOffset: filePoolOffset + offset });
+    fileEntries.push({
+      index,
+      offset,
+      size,
+      absoluteOffset: filePoolOffset + offset,
+      offsetFieldOffset: internal + 4,
+      sizeFieldOffset: internal + 8,
+    });
   }
 
   const namesByFileIndex = new Map();
@@ -378,6 +464,10 @@ export function extractBfsarAudio(input) {
       extension,
       byteLength: entry.size,
       names: symbolicNames,
+      fileOffset: entry.absoluteOffset,
+      allocationBytes: entry.size,
+      offsetFieldOffset: entry.offsetFieldOffset,
+      sizeFieldOffset: entry.sizeFieldOffset,
     });
   }
 
@@ -400,6 +490,69 @@ export function extractBfsarAudio(input) {
     warnings,
     manifest,
   };
+}
+
+/** Replaces one BFSAR FILE-pool payload without shifting the archive's pointers. */
+export function replaceBfsarAudioInPlace(input, fileIndex, replacementInput) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const parsed = extractBfsarAudio(bytes);
+  const asset = parsed.assets.find((entry) => entry.fileIndex === fileIndex);
+  if (!asset) throw new Error(`BFSAR FILE entry ${fileIndex} is not a recognized audio asset.`);
+  if (!["FWAV", "CWAV", "FSTM", "CSTM"].includes(asset.signature)) {
+    throw new Error(`${asset.signature} audio replacement is not supported yet.`);
+  }
+  const replacement = replacementInput instanceof Uint8Array
+    ? replacementInput
+    : new Uint8Array(replacementInput);
+  const signature = decoder.decode(replacement.subarray(0, 4));
+  if (!["FWAV", "CWAV", "FSTM", "CSTM"].includes(signature)) {
+    throw new Error("The replacement must be a complete FWAV, CWAV, FSTM, or CSTM file.");
+  }
+  if (signature !== asset.signature) {
+    throw new Error(`Replacement ${signature} does not match the original ${asset.signature} payload.`);
+  }
+  readNintendoAudio(replacement);
+  if (parsed.assets.filter((entry) => entry.fileOffset === asset.fileOffset).length !== 1) {
+    throw new Error("This BFSAR audio payload is shared by multiple entries and cannot be replaced independently.");
+  }
+
+  const outer = extractBfsarSections(bytes);
+  const littleEndian = outer.metadata.byteOrder === "little-endian";
+  let output;
+  if (replacement.length <= asset.allocationBytes) {
+    output = new Uint8Array(bytes);
+    output.fill(0, asset.fileOffset, asset.fileOffset + asset.allocationBytes);
+    output.set(replacement, asset.fileOffset);
+    new DataView(output.buffer).setUint32(asset.sizeFieldOffset, replacement.length, littleEndian);
+  } else {
+    const fileSection = outer.sections.find((section) => section.id === 0x2002);
+    const declaredSize = outer.metadata.declaredFileSize;
+    const sectionIds = new Set();
+    output = appendToFileSection({
+      bytes,
+      fileSection,
+      sections: outer.sections,
+      payloadReferenceOffset: asset.offsetFieldOffset,
+      payloadSizeOffset: asset.sizeFieldOffset,
+      replacement,
+      littleEndian,
+      declaredSize,
+      formatName: "BFSAR",
+      isSupportedSection: (section) => {
+        const expectedSignature = SECTION_NAMES.get(section.id);
+        if (!expectedSignature || section.signature !== expectedSignature || sectionIds.has(section.id)) return false;
+        sectionIds.add(section.id);
+        return true;
+      },
+    });
+  }
+  const reopened = extractBfsarAudio(output);
+  const updated = reopened.entries.find((entry) => entry.fileIndex === fileIndex);
+  if (!updated || updated.data.length !== replacement.length ||
+      updated.data.some((byte, index) => byte !== replacement[index])) {
+    throw new Error("Rebuilt BFSAR did not preserve the replacement audio payload.");
+  }
+  return output;
 }
 
 /**
@@ -434,6 +587,7 @@ export function extractBfwarWaves(input) {
   const headerEnd = Math.max(headerSize, blockTableEnd);
   let info = null;
   let file = null;
+  const sections = [];
   for (let index = 0; index < blockCount; index += 1) {
     const record = 20 + index * 12;
     const id = u16(record);
@@ -443,10 +597,19 @@ export function extractBfwarWaves(input) {
       throw new Error(`Wave-archive section ${index + 1} has an invalid offset or size.`);
     }
     const signature = decoder.decode(bytes.subarray(offset, offset + 4));
-    if (id === 0x2001 || signature === "INFO") info = { offset, size };
-    if (id === 0x2002 || signature === "FILE") file = { offset, size };
+    const sectionHeaderSize = u32(offset + 4);
+    const section = { id, offset, size, entryOffset: record, signature, sectionHeaderSize };
+    sections.push(section);
+    if (id === 0x2001 || signature === "INFO") info = section;
+    if (id === 0x2002 || signature === "FILE") file = section;
   }
   if (!info || !file) throw new Error("The wave archive must contain INFO and FILE sections.");
+  const orderedSections = [...sections].sort((a, b) => a.offset - b.offset);
+  for (let index = 1; index < orderedSections.length; index += 1) {
+    if (orderedSections[index - 1].offset + orderedSections[index - 1].size > orderedSections[index].offset) {
+      throw new Error("Wave-archive section ranges overlap.");
+    }
+  }
   const infoBody = info.offset + 8;
   const infoEnd = info.offset + info.size;
   requireRange(bytes, infoBody, 4, "wave-archive INFO table");
@@ -483,16 +646,84 @@ export function extractBfwarWaves(input) {
       extension,
       size,
     });
-    assets.push({ fileIndex: index, filename, signature, extension, byteLength: size });
+    assets.push({
+      fileIndex: index,
+      filename,
+      signature,
+      extension,
+      byteLength: size,
+      fileOffset: absoluteOffset,
+      allocationBytes: size,
+      offsetFieldOffset: record + 4,
+      sizeFieldOffset: record + 8,
+    });
   }
   if (!entries.length) warnings.push("No supported FWAV/CWAV wave files were found in the wave archive.");
   const metadata = {
     format: magic === "FWAR" ? "BFWAR wave library" : "BCWAR wave library",
     version: `0x${u32(8).toString(16).padStart(8, "0")}`,
     byteOrder: littleEndian ? "little-endian" : "big-endian",
+    declaredFileSize: declaredSize,
     waveTableEntries: waveCount,
     extractedWaves: entries.length,
+    fileSection: file,
+    sections,
   };
   const manifest = { metadata, assets, warnings };
   return { metadata, entries, assets, warnings, manifest };
+}
+
+/** Replaces one FWAR/CWAR wave in its original FILE-pool slot. */
+export function replaceBfwarWaveInPlace(input, fileIndex, replacementInput) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const parsed = extractBfwarWaves(bytes);
+  const asset = parsed.assets.find((entry) => entry.fileIndex === fileIndex);
+  if (!asset) throw new Error(`Wave-archive entry ${fileIndex} is not a recognized FWAV/CWAV asset.`);
+  const replacement = replacementInput instanceof Uint8Array
+    ? replacementInput
+    : new Uint8Array(replacementInput);
+  const signature = decoder.decode(replacement.subarray(0, 4));
+  if (signature !== asset.signature) {
+    throw new Error(`Replacement ${signature} does not match the original ${asset.signature} wave.`);
+  }
+  readNintendoAudio(replacement);
+  if (parsed.assets.filter((entry) => entry.fileOffset === asset.fileOffset).length !== 1) {
+    throw new Error("This wave payload is shared by multiple entries and cannot be replaced independently.");
+  }
+  const littleEndian = parsed.metadata.byteOrder === "little-endian";
+  let output;
+  if (replacement.length <= asset.allocationBytes) {
+    output = new Uint8Array(bytes);
+    output.fill(0, asset.fileOffset, asset.fileOffset + asset.allocationBytes);
+    output.set(replacement, asset.fileOffset);
+    new DataView(output.buffer).setUint32(asset.sizeFieldOffset, replacement.length, littleEndian);
+  } else {
+    const fileSection = parsed.metadata.fileSection;
+    const declaredSize = parsed.metadata.declaredFileSize;
+    const sectionIds = new Set();
+    output = appendToFileSection({
+      bytes,
+      fileSection,
+      sections: parsed.metadata.sections,
+      payloadReferenceOffset: asset.offsetFieldOffset,
+      payloadSizeOffset: asset.sizeFieldOffset,
+      replacement,
+      littleEndian,
+      declaredSize,
+      formatName: "BFWAR",
+      isSupportedSection: (section) => {
+        const expectedSignature = section.id === 0x2001 ? "INFO" : section.id === 0x2002 ? "FILE" : null;
+        if (!expectedSignature || section.signature !== expectedSignature || sectionIds.has(section.id)) return false;
+        sectionIds.add(section.id);
+        return true;
+      },
+    });
+  }
+  const reopened = extractBfwarWaves(output);
+  const updated = reopened.entries.find((entry) => entry.fileIndex === fileIndex);
+  if (!updated || updated.data.length !== replacement.length ||
+      updated.data.some((byte, index) => byte !== replacement[index])) {
+    throw new Error("Rebuilt wave archive did not preserve the replacement payload.");
+  }
+  return output;
 }

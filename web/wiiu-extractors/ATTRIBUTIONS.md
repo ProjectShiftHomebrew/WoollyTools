@@ -40,7 +40,7 @@ Generated C++ is not a standalone executable or a playable browser game. It depe
 
 ## Good-Feel BSON JSON editor
 
-Good-Feel BSON decoding and rebuilding use the `gfbson` Rust crate by Swiftshine, licensed under MIT. Its license is included at [`licenses/gfbson-MIT.txt`](./licenses/gfbson-MIT.txt). Rebuilding preserves the detected v2/v3 byte order and refuses JSON values that the crate would otherwise silently coerce.
+The Good-Feel BSON reader and writer use a checked, typed implementation that preserves v2/v3 byte order, null nodes, and binary nodes. The `gfbson` Rust crate by Swiftshine, licensed under MIT, was consulted for format compatibility; its license is included at [`licenses/gfbson-MIT.txt`](./licenses/gfbson-MIT.txt).
 
 ## MSBT message extraction
 

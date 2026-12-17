@@ -12,11 +12,14 @@ export function layoutBffntSample(text, metadata, maxWidth = 960) {
   const cellsPerRow = Number(texture.cellsPerRow);
   const cellsPerColumn = Number(texture.cellsPerColumn);
   const sheetCount = Number(texture.sheetCount);
+  const sheetWidth = Number(texture.sheetWidth);
+  const sheetHeight = Number(texture.sheetHeight);
   const sheetCapacity = cellsPerRow * cellsPerColumn;
-  if (![cellWidth, cellHeight, cellsPerRow, cellsPerColumn, sheetCount, sheetCapacity]
+  if (![cellWidth, cellHeight, cellsPerRow, cellsPerColumn, sheetCount, sheetCapacity, sheetWidth, sheetHeight]
     .every(Number.isSafeInteger) ||
     cellWidth < 1 || cellHeight < 1 || cellsPerRow < 1 || cellsPerColumn < 1 ||
-    sheetCount < 1 || sheetCapacity < 1) {
+    sheetCount < 1 || sheetCapacity < 1 ||
+    sheetWidth < cellWidth * cellsPerRow || sheetHeight < cellHeight * cellsPerColumn) {
     throw new Error("The BFFNT glyph-cell layout is invalid or has no texture sheets.");
   }
 

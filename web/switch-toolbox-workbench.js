@@ -26,10 +26,16 @@ const GFA_VERSIONS = new Map([[0x0200, "2.0"], [0x0300, "3.0"], [0x0301, "3.1"]]
 const GFA_COMPRESSION = new Map([[0, "none"], [1, "bpe"], [3, "lz10"], [10, "zlib"]]);
 let gfaRuntime = null;
 let zstdRuntime = null;
+let sarcRuntime = null;
 
 /** Install the Zstandard codec used by BEA archives: { decompress(bytes, expectedSize), compress(bytes) }. */
 export function setSwitchArchiveZstdRuntime(runtime) {
   zstdRuntime = runtime || null;
+}
+
+/** Install the WebAssembly SARC packer used when rebuilding edited archives. */
+export function setSwitchArchiveSarcRuntime(runtime) {
+  sarcRuntime = typeof runtime === "function" ? runtime : null;
 }
 
 /**
@@ -234,13 +240,28 @@ export function readSwitchArchive(input, fileName = "archive.sarc") {
 export function buildSwitchArchiveModel(entries, fileName = "archive.sarc") {
   if (!Array.isArray(entries)) throw new Error("The archive reader returned an invalid file table.");
   let totalBytes = 0;
+  const files = new Set();
+  const directories = new Set();
   const normalized = entries.map((entry, index) => {
-    const path = String(entry?.name || `file_${String(index + 1).padStart(5, "0")}.bin`)
-      .replace(/\\/g, "/")
-      .split("/")
-      .filter((part) => part && part !== "." && part !== "..")
-      .join("/");
-    if (!path) throw new Error(`Archive entry ${index + 1} has an empty path.`);
+    const originalPath = String(entry?.path || entry?.name || `file_${String(index + 1).padStart(5, "0")}.bin`);
+    const path = originalPath.replace(/\\/g, "/");
+    const parts = path.split("/");
+    if (!path || path.startsWith("/") || /^[a-z]:/i.test(path) ||
+        parts.some((part) => !part || part === "." || part === ".." || part.includes("\0"))) {
+      throw new Error(`Archive entry ${index + 1} has an unsafe path: ${originalPath}`);
+    }
+    if (files.has(path)) throw new Error(`The archive contains duplicate entry path: ${path}`);
+    if (directories.has(path)) {
+      throw new Error(`Archive paths conflict between a file and folder at ${path}`);
+    }
+    for (let depth = 1; depth < parts.length; depth += 1) {
+      const parentPath = parts.slice(0, depth).join("/");
+      if (files.has(parentPath)) {
+        throw new Error(`Archive paths conflict between a file and folder: ${parentPath} and ${path}`);
+      }
+      directories.add(parentPath);
+    }
+    files.add(path);
     const data = entry.data instanceof Uint8Array ? entry.data : new Uint8Array(entry.data || 0);
     totalBytes += data.byteLength;
     return { id: String(index), path, name: path.split("/").at(-1), data, size: data.byteLength };
@@ -462,7 +483,16 @@ export function rebuildSwitchArchive(model, entries = model?.entries) {
     return { bytes, fileName, format: model.format };
   }
   if (model.format === "SARC archive" || model.format === "Yaz0/SZS archive" || model.format === "SARC / SZS archive") {
-    let bytes = encodeSarc(sourceEntries);
+    const alignedEntries = sourceEntries.map((entry) => {
+      const extension = entry.name.slice(entry.name.lastIndexOf(".")).toLowerCase();
+      const alignment = [".bntx", ".bfres"].includes(extension) ? 0x2000
+        : [".bffnt", ".ffnt", ".bflim"].includes(extension) ? 0x80
+          : [".msbt", ".byaml", ".byml", ".bflyt", ".bflan"].includes(extension) ? 0x10 : 4;
+      return { ...entry, alignment };
+    });
+    let bytes = sarcRuntime
+      ? new Uint8Array(sarcRuntime(alignedEntries, 4))
+      : encodeSarc(alignedEntries);
     if (compression === "Yaz0") bytes = yaz0Compress(bytes);
     if (bytes.length > MAX_INPUT_BYTES) throw new Error("The rebuilt archive exceeds the 512 MiB browser limit.");
     return { bytes, fileName, format: model.format };
@@ -798,6 +828,7 @@ export function mountSwitchToolboxWorkbench(root) {
       downloadZip.disabled = !model?.canZip;
     }
   });
+  window.addEventListener("pagehide", revokePreview, { once: true });
   setStatus("Choose a local U8, LZ10/LZ11 ARC, SARC, or Yaz0/SZS archive.");
 }
 
@@ -806,12 +837,28 @@ function safeFileName(name) {
 }
 
 function saveBlob(blob, name) {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = name;
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  let url = "";
+  let anchor = null;
+  try {
+    const basename = String(name || "download.bin").replace(/\\/g, "/").split("/").pop() || "download.bin";
+    url = URL.createObjectURL(blob);
+    anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = basename.replace(/[\\/:*?"<>|]+/g, "_");
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  } catch (error) {
+    anchor?.remove();
+    if (url) URL.revokeObjectURL(url);
+    const statusElement = document.querySelector("#switchArchiveStatus");
+    if (statusElement) {
+      statusElement.textContent = `Download failed: ${error instanceof Error ? error.message : String(error)}`;
+      statusElement.className = "switch-archive-status bad";
+    }
+    throw error;
+  }
 }
 
 function startsWith(bytes, signature) {

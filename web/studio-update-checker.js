@@ -1,6 +1,26 @@
-export const UPDATE_MANIFEST_URL = "";
+export const UPDATE_MANIFEST_URLS = [
+  "https://woollytools.projectshift.work/update-checker/",
+  "https://woollytools.replit.app/update-checker/",
+  "https://woolytools.projectshift.work/update-checker/",
+];
 
 const HASH_PATTERN = /^[a-f0-9]{64}$/i;
+
+export function getUpdateManifestUrls(currentPageUrl = globalThis.location?.href) {
+  const urls = [];
+  if (currentPageUrl) {
+    try {
+      const current = new URL(currentPageUrl);
+      if (current.protocol === "https:" || current.protocol === "http:") {
+        urls.push(new URL("/update-checker/", current.origin).href);
+      }
+    } catch {
+      // Local files and invalid locations fall back to the configured release hosts.
+    }
+  }
+  urls.push(...UPDATE_MANIFEST_URLS);
+  return [...new Set(urls)];
+}
 
 export async function fetchVerifiedStudioUpdate(manifestUrlValue, fetchImpl) {
   const manifestUrl = new URL(manifestUrlValue);
@@ -52,8 +72,22 @@ export async function fetchVerifiedStudioUpdate(manifestUrlValue, fetchImpl) {
   return { version: manifest.version, bytes };
 }
 
+export async function fetchVerifiedStudioUpdateFromAny(manifestUrls, fetchImpl) {
+  const failures = [];
+  for (const manifestUrl of manifestUrls) {
+    try {
+      return await fetchVerifiedStudioUpdate(manifestUrl, fetchImpl);
+    } catch (error) {
+      failures.push(`${manifestUrl}: ${error.message || String(error)}`);
+    }
+  }
+  throw new Error(
+    `No valid update manifest was available at any configured address. ${failures.join(" | ")}`,
+  );
+}
+
 export async function checkForStudioUpdate() {
-  if (!UPDATE_MANIFEST_URL.trim()) {
+  if (!UPDATE_MANIFEST_URLS.length) {
     return { status: "skipped", message: "Update checks are not configured." };
   }
   if (!navigator.onLine) {
@@ -63,8 +97,8 @@ export async function checkForStudioUpdate() {
     return { status: "skipped", message: "The safe update connection is unavailable." };
   }
 
-  const { version, bytes } = await fetchVerifiedStudioUpdate(
-    UPDATE_MANIFEST_URL,
+  const { version, bytes } = await fetchVerifiedStudioUpdateFromAny(
+    getUpdateManifestUrls(),
     window.__WOOLLYTOOLS_UPDATE_FETCH__,
   );
   if (!window.confirm(`Verified WoollyTools Studio ${version}. Download it as a separate file?`)) {

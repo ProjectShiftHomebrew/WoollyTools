@@ -85,6 +85,8 @@ export function openSpotlightByml(bytes) {
     pathCount: parsed.pathCount,
     paths: parsed.paths,
     unsupportedTypes: parsed.unsupportedTypes,
+    scalarTypeHints: parsed.scalarTypeHints,
+    stringArrayPaths: parsed.stringArrayPaths,
     rootType: parsed.rootType,
   };
 }
@@ -97,6 +99,8 @@ export function rebuildSpotlightByml(root, sourceMetadata) {
     pathCount: sourceMetadata.pathCount,
     paths: sourceMetadata.paths,
     unsupportedTypes: sourceMetadata.unsupportedTypes,
+    scalarTypeHints: sourceMetadata.scalarTypeHints,
+    stringArrayPaths: sourceMetadata.stringArrayPaths,
   });
 }
 

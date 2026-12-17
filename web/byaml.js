@@ -102,7 +102,7 @@ function packedNode(reader, offset) {
   };
 }
 
-function readCollection(reader, offset, expectedType, context, depth) {
+function readCollection(reader, offset, expectedType, context, depth, valuePath = []) {
   if (depth > MAX_RECURSION_DEPTH) throw new Error("BYAML nesting exceeds the safe depth limit.");
   const { bytes, u32 } = reader;
   assertRange(bytes, offset, 4, "collection header");
@@ -113,6 +113,7 @@ function readCollection(reader, offset, expectedType, context, depth) {
   if (length > MAX_COLLECTION_ITEMS) throw new Error("BYAML collection exceeds the safe item limit.");
 
   if (type === TYPE.STRING_ARRAY) {
+    if (valuePath.length) context.stringArrayPaths?.push(valuePath);
     assertRange(bytes, offset + 4, length * 4, "string offset table");
     const strings = [];
     for (let index = 0; index < length; index += 1) {
@@ -154,7 +155,7 @@ function readCollection(reader, offset, expectedType, context, depth) {
     assertRange(bytes, valuesStart, length * 4, "array values");
     const result = [];
     for (let index = 0; index < length; index += 1) {
-      result.push(readValue(reader, bytes[typeStart + index], valuesStart + index * 4, context, depth + 1));
+      result.push(readValue(reader, bytes[typeStart + index], valuesStart + index * 4, context, depth + 1, [...valuePath, index]));
     }
     return result;
   }
@@ -172,7 +173,7 @@ function readCollection(reader, offset, expectedType, context, depth) {
       }
       const name = context.names[nameIndex];
       if (Object.hasOwn(result, name)) throw new Error(`BYAML dictionary repeats the key "${name}".`);
-      result[name] = readValue(reader, valueType, entryOffset + 4, context, depth + 1);
+      result[name] = readValue(reader, valueType, entryOffset + 4, context, depth + 1, [...valuePath, name]);
     }
     return result;
   }
@@ -196,12 +197,18 @@ function read64Bit(reader, type, valueOffset) {
     : value.toString();
 }
 
-function readValue(reader, type, valueOffset, context, depth) {
+function readValue(reader, type, valueOffset, context, depth, valuePath = []) {
   if (depth > MAX_RECURSION_DEPTH) throw new Error("BYAML nesting exceeds the safe depth limit.");
   const { bytes, littleEndian, u32, i32, f32 } = reader;
   if (CONTAINER_TYPES.has(type)) {
     const target = u32(valueOffset);
-    return readCollection(reader, target, type, context, depth + 1);
+    return readCollection(reader, target, type, context, depth + 1, valuePath);
+  }
+  if (type === TYPE.FLOAT) {
+    context.scalarTypeHints?.push({ path: valuePath, type });
+    const value = f32(valueOffset);
+    if (!Number.isFinite(value)) context.unsupportedTypes?.add(type);
+    return value;
   }
   switch (type) {
     case TYPE.STRING_INDEX: {
@@ -222,8 +229,6 @@ function readValue(reader, type, valueOffset, context, depth) {
       return i32(valueOffset) !== 0;
     case TYPE.INTEGER:
       return i32(valueOffset);
-    case TYPE.FLOAT:
-      return f32(valueOffset);
     case TYPE.UINTEGER:
       return { $byamlType: "uinteger", value: u32(valueOffset) };
     case TYPE.LONG:
@@ -280,8 +285,10 @@ export function decodeByaml(input) {
     strings: stringArrayOffset ? readCollection(reader, stringArrayOffset, TYPE.STRING_ARRAY, {}, 0) : [],
     paths: pathArrayOffset ? readCollection(reader, pathArrayOffset, TYPE.PATH_ARRAY, {}, 0) : [],
     unsupportedTypes: new Set(),
+    scalarTypeHints: [],
+    stringArrayPaths: [],
   };
-  const root = readCollection(reader, rootOffset, rootType, context, 0);
+  const root = readCollection(reader, rootOffset, rootType, context, 0, []);
   return {
     format: "BYAML / BYML",
     version,
@@ -292,6 +299,8 @@ export function decodeByaml(input) {
     pathCount: context.paths.length,
     paths: context.paths,
     unsupportedTypes: [...context.unsupportedTypes].map((type) => `0x${type.toString(16)}`),
+    scalarTypeHints: context.scalarTypeHints,
+    stringArrayPaths: context.stringArrayPaths,
     rootType: rootType === TYPE.ARRAY ? "array" : "dictionary",
     rootCount: Array.isArray(root) ? root.length : Object.keys(root).length,
     root,
@@ -322,7 +331,16 @@ function byamlStringArraySize(values, littleEndian) {
   return { encoded, size: align4(4 + (values.length + 1) * 4 + encoded.reduce((size, value) => size + value.length + 1, 0)) };
 }
 
-export function encodeByaml(root, { version = 3, byteOrder = "little-endian", supportPaths = false, pathCount = 0, paths = [], unsupportedTypes = [] } = {}) {
+export function encodeByaml(root, {
+  version = 3,
+  byteOrder = "little-endian",
+  supportPaths = false,
+  pathCount = 0,
+  paths = [],
+  unsupportedTypes = [],
+  scalarTypeHints = [],
+  stringArrayPaths = [],
+} = {}) {
   if (!root || typeof root !== "object" || (!Array.isArray(root) && Object.getPrototypeOf(root) !== Object.prototype && Object.getPrototypeOf(root) !== null)) {
     throw new Error("BYAML root must be an object or array.");
   }
@@ -346,9 +364,20 @@ export function encodeByaml(root, { version = 3, byteOrder = "little-endian", su
   const nodes = [];
   const wideValues = [];
   const visited = new WeakSet();
+  if (!Array.isArray(scalarTypeHints) || scalarTypeHints.some((hint) =>
+    !hint || !Array.isArray(hint.path) || hint.type !== TYPE.FLOAT ||
+    hint.path.some((part) => typeof part !== "string" && !Number.isInteger(part)))) {
+    throw new Error("BYAML scalar type metadata is invalid.");
+  }
+  const floatHints = new Set(scalarTypeHints.map((hint) => JSON.stringify(hint.path)));
+  if (!Array.isArray(stringArrayPaths) || stringArrayPaths.some((path) =>
+    !Array.isArray(path) || path.some((part) => typeof part !== "string" && !Number.isInteger(part)))) {
+    throw new Error("BYAML string-array metadata is invalid.");
+  }
+  const stringArrayPathSet = new Set(stringArrayPaths.map((path) => JSON.stringify(path)));
   let valueCount = 0;
 
-  function inspect(value, depth = 0) {
+  function inspect(value, depth = 0, path = []) {
     valueCount += 1;
     if (valueCount > 250_000) throw new Error("BYAML edit exceeds the safe node limit.");
     if (depth > MAX_RECURSION_DEPTH) throw new Error("BYAML nesting exceeds the safe depth limit.");
@@ -361,6 +390,10 @@ export function encodeByaml(root, { version = 3, byteOrder = "little-endian", su
     }
     if (typeof value === "number") {
       if (!Number.isFinite(value)) throw new Error("BYAML cannot encode NaN or infinite values.");
+      if (floatHints.has(JSON.stringify(path))) {
+        if (!Number.isFinite(Math.fround(value))) throw new Error("Float value is outside the supported 32-bit range.");
+        return { type: TYPE.FLOAT, value };
+      }
       if (Number.isInteger(value)) {
         if (value < -0x80000000 || value > 0x7fffffff) {
           throw new Error(`Integer ${value} is outside the supported signed 32-bit range.`);
@@ -423,7 +456,16 @@ export function encodeByaml(root, { version = 3, byteOrder = "little-endian", su
 
     if (Array.isArray(value)) {
       if (value.length > MAX_COLLECTION_ITEMS) throw new Error("BYAML array exceeds the safe item limit.");
-      const node = { type: TYPE.ARRAY, values: value.map((item) => inspect(item, depth + 1)) };
+      if (stringArrayPathSet.has(JSON.stringify(path))) {
+        if (!value.every((item) => typeof item === "string")) {
+          throw new Error("BYAML string-array values must remain strings.");
+        }
+        const encoded = value.map((item) => encodeByamlString(item, littleEndian));
+        const node = { type: TYPE.STRING_ARRAY, encodedValues: encoded, size: byamlStringArraySize(value, littleEndian).size };
+        nodes.push(node);
+        return { type: TYPE.STRING_ARRAY, node };
+      }
+      const node = { type: TYPE.ARRAY, values: value.map((item, index) => inspect(item, depth + 1, [...path, index])) };
       nodes.push(node);
       return { type: TYPE.ARRAY, node };
     }
@@ -440,7 +482,7 @@ export function encodeByaml(root, { version = 3, byteOrder = "little-endian", su
     }
     const node = {
       type: TYPE.DICTIONARY,
-      entries: keys.map((key) => ({ key, value: inspect(value[key], depth + 1) })),
+      entries: keys.map((key) => ({ key, value: inspect(value[key], depth + 1, [...path, key]) })),
     };
     nodes.push(node);
     return { type: TYPE.DICTIONARY, node };
@@ -487,6 +529,9 @@ export function encodeByaml(root, { version = 3, byteOrder = "little-endian", su
     node.offset = allocation;
     if (node.type === TYPE.DICTIONARY) {
       node.size = 4 + node.entries.length * 8;
+    } else if (node.type === TYPE.STRING_ARRAY) {
+      // The inline string table already includes its header, offsets, null
+      // terminators, and alignment in the size computed during inspection.
     } else {
       node.valuesOffset = align4(node.offset + 4 + node.values.length);
       node.size = node.valuesOffset - node.offset + node.values.length * 4;
@@ -551,6 +596,8 @@ export function encodeByaml(root, { version = 3, byteOrder = "little-endian", su
       u32(offset, stringIndices.get(value.value));
     } else if (value.type === TYPE.ARRAY || value.type === TYPE.DICTIONARY) {
       u32(offset, value.node.offset);
+    } else if (value.type === TYPE.STRING_ARRAY) {
+      u32(offset, value.node.offset);
     } else if (value.type === TYPE.BOOLEAN) {
       u32(offset, value.value ? 1 : 0);
     } else if (value.type === TYPE.INTEGER) {
@@ -583,6 +630,8 @@ export function encodeByaml(root, { version = 3, byteOrder = "little-endian", su
         u32(entryOffset, keyAndType);
         writeValue(value, entryOffset + 4);
       });
+    } else if (node.type === TYPE.STRING_ARRAY) {
+      writeStringArray(node.offset, TYPE.STRING_ARRAY, node.encodedValues);
     } else {
       u32(node.offset, byamlPacked(TYPE.ARRAY, node.values.length, littleEndian));
       node.values.forEach((value, index) => {

@@ -16,7 +16,7 @@ body{margin:0}
 .merino-sidebar{min-width:0;padding:14px;border-right:1px solid #31384a;background:#171b25}
 .merino-open-row{display:grid;gap:8px}
 .merino-history-row{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:8px}
-.merino-open,.merino-open-row>button,.merino-history-row button,.merino-sidebar>#merinoExportFilteredZip,.merino-sidebar>#merinoRenameFilteredEntries,.merino-file-heading>button,.merino-mapbin-controls button,.merino-bson-actions button{min-height:38px;border:1px solid #485267;border-radius:8px;background:#232a39;color:#e9eef7;padding:9px 12px;font:700 11px/1.3 inherit;cursor:pointer}
+.merino-open,.merino-open-row>button,.merino-history-row button,.merino-sidebar>#merinoExportFilteredZip,.merino-sidebar>#merinoRenameFilteredEntries,.merino-file-heading>button,.merino-mapbin-controls button,.merino-bson-actions button,.merino-bson-binary-card button{min-height:38px;border:1px solid #485267;border-radius:8px;background:#232a39;color:#e9eef7;padding:9px 12px;font:700 11px/1.3 inherit;cursor:pointer}
 .merino-open{display:grid;place-items:center;background:#9ee2c2;color:#16231c;border:0}
 .merino-open input{position:absolute;width:1px;height:1px;opacity:0}
 .merino-open-row button:disabled,.merino-history-row button:disabled,.merino-sidebar>#merinoExportFilteredZip:disabled,.merino-sidebar>#merinoRenameFilteredEntries:disabled,.merino-file-heading button:disabled,.merino-mapbin-controls button:disabled{opacity:.5;cursor:not-allowed}
@@ -81,6 +81,15 @@ body{margin:0}
 .merino-node-properties button{min-height:34px;border:1px solid #485267;border-radius:7px;background:#232a39;color:#e9eef7;padding:7px 10px;font:700 10px system-ui;cursor:pointer}
 .merino-node-properties button:disabled{opacity:.5;cursor:not-allowed}
 #merinoBsonJson{width:100%;min-height:420px;resize:vertical;padding:12px;border:1px solid #485267;border-radius:8px;background:#11141d;color:#edf1f7;font:12px/1.5 ui-monospace,SFMono-Regular,monospace;tab-size:2}
+.merino-bson-binary-tools{display:grid;gap:8px;margin-top:10px}
+.merino-bson-binary-tools>label{display:flex;align-items:center;gap:8px;color:#a4adbd;font-size:10px}
+.merino-bson-binary-tools select{min-height:30px;padding:4px 8px;border:1px solid #485267;border-radius:6px;background:#11141d;color:#edf1f7;font:inherit}
+.merino-bson-binary-previews{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:8px}
+.merino-bson-binary-card{display:grid;min-width:0;gap:6px;padding:9px;border:1px solid #3b4559;border-radius:8px;background:#151a25}
+.merino-bson-binary-card strong{overflow-wrap:anywhere;color:#dce2ed;font:11px/1.4 ui-monospace,SFMono-Regular,monospace}
+.merino-bson-binary-card small{color:#9aa4b6;font-size:10px}
+.merino-bson-binary-card pre{max-height:150px;min-height:36px;overflow:auto;margin:0;padding:8px;border-radius:5px;background:#11141d;color:#c6d0df;font:10px/1.5 ui-monospace,SFMono-Regular,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.merino-bson-binary-card button{width:max-content;min-height:30px}
 .merino-bson-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px}
 .merino-bson-actions button:last-child{margin-left:auto;background:#9ee2c2;color:#16231c;border:0}
 .merino-help{min-height:15px;margin:9px 0 0}
